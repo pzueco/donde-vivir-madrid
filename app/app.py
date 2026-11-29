@@ -707,6 +707,28 @@ def bloque_cerca(cod):
     return (f"#### 🧭 Qué tiene cerca (a {RADIO_FICHA} m de su centro)\n" + " · ".join(partes))
 
 
+NO2_MEDIANA = B["no2"].median()
+
+
+def bloque_calidad(fila):
+    if pd.isna(fila.get("no2")):
+        return ""
+    def nota(idx):
+        return "🟢" if idx >= 0.66 else "🟡" if idx >= 0.33 else "🔴"
+    dif_no2 = fila["no2"] / NO2_MEDIANA - 1
+    return (
+        f"#### 🌿 Calidad de vida · {fila['idx_calidad_vida'] * 100:.0f}/100\n"
+        f"- {nota(fila['idx_aire'])} **Aire:** {fila['no2']:.1f} µg/m³ de NO₂ de media "
+        f"({dif_no2:+.0%} respecto a la mediana de Madrid)\n"
+        f"- {nota(fila['idx_verde'])} **Verde:** {fila['pct_verde']:.0%} del barrio son parques · "
+        f"parque a ~{fila['dist_parque_m']:.0f} m · uno grande (+10 ha) a ~{fila['dist_parque_grande_m']:.0f} m\n"
+        f"- {nota(fila['idx_silencio'])} **Tráfico:** gran vía a ~{fila['dist_gran_via_m']:.0f} m · "
+        f"{fila['pct_cerca_via']:.0%} del barrio a menos de 100 m de una\n"
+        "\n*Aire estimado a partir de 23 estaciones (error medio ±3,7 µg/m³); el ruido se aproxima "
+        "por la cercanía a grandes vías.*"
+    )
+
+
 def bloque_gemelos(fila):
     gemelos = fila["gemelos"]
     if fila["nombre_tipo"] is None or pd.isna(fila["nombre_tipo"]) or gemelos is None or len(gemelos) == 0:
@@ -735,6 +757,7 @@ def ficha(nombre, otro, para_quien, habitaciones, m2, zona, direccion, usar_2026
             f"## {n}\n*{fila['distrito']}*",
             "#### 💶 Precio\n" + bloque_precio(n, m2, dividir, usar_2026, sueldo),
             "#### 🤖 ¿Caro o barato para lo que ofrece?\n" + texto_modelo(fila),
+            bloque_calidad(fila),
             bloque_gemelos(fila),
         ]
         if coords:
@@ -935,6 +958,46 @@ def mapa_tipos():
     return leyenda(franjas, "Sin datos") + mapa, texto
 
 
+CAPAS_CALIDAD = {
+    "🌿 Calidad de vida (todo)": "idx_calidad_vida",
+    "🌫️ Aire limpio": "idx_aire",
+    "🌳 Zonas verdes": "idx_verde",
+    "🔇 Lejos del tráfico": "idx_silencio",
+}
+FRANJAS_CALIDAD = [
+    (0.2, "Muy baja", "#d73027"), (0.4, "Baja", "#fc8d59"), (0.6, "Media", "#fee08b"),
+    (0.8, "Alta", "#91cf60"), (1.0, "Muy alta", "#1a9850"),
+]
+
+
+def mapa_calidad(capa):
+    col = CAPAS_CALIDAD[capa]
+    d = B_WGS84.copy()
+    d["color"] = d[col].apply(lambda x: color_por_franja(x, FRANJAS_CALIDAD, 1))
+    d["nota_txt"] = d[col].map(lambda x: "—" if pd.isna(x) else f"{x * 100:.0f}/100")
+    d["no2_txt"] = d["no2"].map(lambda x: "—" if pd.isna(x) else f"{x:.1f} µg/m³")
+    d["verde_txt"] = d["pct_verde"].map(lambda x: "—" if pd.isna(x) else f"{x:.0%}")
+    mapa = mapa_coloreado(d, ["barrio", "nota_txt", "no2_txt", "verde_txt"],
+                          ["Barrio", capa, "NO₂", "Superficie verde"])
+    orden = B.dropna(subset=[col]).sort_values(col)
+    mejores = ", ".join(orden.tail(5)["barrio"].map(nombre_visible)[::-1])
+    peores = ", ".join(orden.head(5)["barrio"].map(nombre_visible))
+    corr = B[col].corr(B["eur_m2"])
+    texto = (
+        f"**🟢 Mejores:** {mejores}\n\n**🔴 Peores:** {peores}\n\n"
+        f"📊 Relación con el precio del alquiler: **{corr:+.2f}**. "
+        + ("En Madrid se paga por estar en el centro, no por respirar mejor: los barrios céntricos y caros "
+           "tienen más tráfico y menos verde." if corr < -0.1 else
+           "Los barrios con mejor puntuación aquí tienden a ser algo más caros." if corr > 0.1 else
+           "Apenas tiene relación con el precio.")
+        + "\n\n*Aire: NO₂ medio de 2025 interpolado (IDW) desde 23 estaciones del Ayuntamiento; error medio "
+          "±3,7 µg/m³, así que las diferencias pequeñas entre barrios vecinos no son fiables. Verde: parques de "
+          "OpenStreetMap (con la Casa de Campo). Tráfico: cercanía a autopistas y avenidas principales, "
+          "como aproximación del ruido.*"
+    )
+    return leyenda(FRANJAS_CALIDAD, "Sin datos") + mapa, texto
+
+
 def calcular_asequibilidad(sueldo, porcentaje, para_quien, habitaciones, m2, usar_2026):
     if not sueldo or sueldo <= 0:
         return "", "👤 Escribe tu **sueldo neto mensual** arriba, en *Tus datos*."
@@ -1019,6 +1082,13 @@ Un proyecto de ciencia de datos de principio a fin, hecho solo con **datos abier
 ### 🚇 Tiempos de viaje
 **842.456 trayectos** calculados con r5py (el motor de rutas R5 de Conveyal) desde cada barrio a una rejilla de 500 m de toda la ciudad:
 transporte público un martes a las 8:30 (con transbordos y esperas reales), bici, coche sin tráfico y andando.
+
+### 🌿 Calidad de vida
+- **Aire:** NO₂ medio de 2025 de las 23 estaciones del Ayuntamiento, interpolado a cada sección censal con IDW
+  (las estaciones cercanas pesan más). Validado dejando cada estación fuera: error medio de ±3,7 µg/m³.
+- **Verde:** % de superficie de parque y distancia hasta el borde del parque más cercano (y de uno de más de 10 ha).
+- **Tráfico:** distancia a autopistas y avenidas principales, y % del barrio a menos de 100 m de una. Es una
+  aproximación del ruido, no una medición.
 
 ### 🎯 Recomendador
 Cada barrio tiene índices de 0 a 1 (por percentiles) de transporte, ocio, cultura, salud, familia, deporte, tranquilidad y comercio.
@@ -1162,6 +1232,14 @@ with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)
                         with gr.Column(scale=2):
                             mapa_tipos_html = gr.HTML()
 
+                with gr.Tab("🌿 Calidad de vida") as tab_calidad:
+                    capa_calidad = gr.Radio(list(CAPAS_CALIDAD), value="🌿 Calidad de vida (todo)", show_label=False)
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=1):
+                            texto_calidad = gr.Markdown(elem_classes="resumen")
+                        with gr.Column(scale=2):
+                            mapa_calidad_html = gr.HTML()
+
                 with gr.Tab("💰 ¿Dónde me lo puedo permitir?") as tab_aseq:
                     gr.Markdown("Usa tu sueldo, los metros y para quién buscas de *Tus datos*.", elem_classes="intro")
                     with gr.Row():
@@ -1223,6 +1301,8 @@ with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)
     tab_datos.select(mapa_modelo, None, salidas_modelo)
     tab_modelo.select(mapa_modelo, None, salidas_modelo)
     tab_tipos.select(mapa_tipos, None, [mapa_tipos_html, texto_tipos])
+    for disparador in [tab_calidad.select, capa_calidad.change]:
+        disparador(mapa_calidad, capa_calidad, [mapa_calidad_html, texto_calidad])
     entradas_aseq = [sueldo, porcentaje, para_quien, habitaciones, m2, usar_2026]
     for disparador in [tab_aseq.select, boton_aseq.click, porcentaje.release]:
         disparador(calcular_asequibilidad, entradas_aseq, [mapa_aseq, resumen_aseq])

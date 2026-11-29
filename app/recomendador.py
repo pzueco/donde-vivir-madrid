@@ -6,6 +6,7 @@ import geopandas as gpd
 import pandas as pd
 from geopy.geocoders import Nominatim
 from shapely.geometry import Point
+from shapely.ops import nearest_points
 
 CARPETA = Path(__file__).parent / "data"
 MIN_VIVIENDAS = 300  # menos viviendas alquiladas = dato de precio poco fiable
@@ -39,6 +40,20 @@ else:
     B["tipo_barrio"], B["nombre_tipo"] = None, None
     B["gemelos"] = [[] for _ in range(len(B))]
     B["parecidos"] = [[] for _ in range(len(B))]
+
+# Calidad de vida (notebook 07): aire (NO2 interpolado), zonas verdes y ruido aproximado
+_RUTA_CALIDAD = CARPETA / "barrios_calidad_vida.parquet"
+COLS_CALIDAD = ["no2", "pct_verde", "dist_parque_m", "dist_parque_grande_m", "dist_gran_via_m",
+                "pct_cerca_via", "idx_aire", "idx_verde", "idx_silencio", "idx_calidad_vida"]
+if _RUTA_CALIDAD.exists():
+    B = B.merge(pd.read_parquet(_RUTA_CALIDAD)[["cod_barrio"] + COLS_CALIDAD], on="cod_barrio", how="left")
+else:
+    for _c in COLS_CALIDAD:
+        B[_c] = 0.5 if _c.startswith("idx_") else None
+
+# Parques con su forma completa (para medir la distancia hasta su borde, no hasta su centro)
+_RUTA_PARQUES = CARPETA / "parques.parquet"
+PARQUES = gpd.read_parquet(_RUTA_PARQUES).to_crs(25830) if _RUTA_PARQUES.exists() else None
 
 COL_SUBIDA = next(c for c in B.columns if re.fullmatch(r"subida_\d{4}_\d{4}", c))
 ANO_BASE, ANO_ULTIMO = map(int, COL_SUBIDA.split("_")[1:])
@@ -115,15 +130,16 @@ TIPOS_LUGAR = {
 }
 TIPO_DE_CATEGORIA = {c: t for t, cats in TIPOS_LUGAR.items() for c in cats}
 
-INDICES = ["precio", "transporte", "ocio", "tranquilidad", "cultura",
+INDICES = ["precio", "transporte", "ocio", "tranquilidad", "calidad_vida", "cultura",
            "salud", "familia", "deporte", "dia_a_dia"]
 
 PERFILES = {
     "joven":       {"precio": 2, "transporte": 3, "ocio": 3, "deporte": 1, "dia_a_dia": 1},
-    "familia":     {"precio": 1, "transporte": 2, "familia": 3, "salud": 2, "tranquilidad": 2, "dia_a_dia": 1},
+    "familia":     {"precio": 1, "transporte": 2, "familia": 3, "salud": 2, "tranquilidad": 1,
+                    "calidad_vida": 2, "dia_a_dia": 1},
     "estudiante":  {"precio": 3, "transporte": 3, "ocio": 2, "cultura": 1, "dia_a_dia": 1},
-    "teletrabajo": {"precio": 2, "tranquilidad": 2, "dia_a_dia": 2, "ocio": 1, "deporte": 1},
-    "deportista":  {"precio": 1, "transporte": 2, "deporte": 3, "tranquilidad": 1},
+    "teletrabajo": {"precio": 2, "tranquilidad": 2, "calidad_vida": 2, "dia_a_dia": 2, "ocio": 1, "deporte": 1},
+    "deportista":  {"precio": 1, "transporte": 2, "deporte": 3, "calidad_vida": 2},
     "cultura":     {"precio": 1, "transporte": 2, "cultura": 3, "ocio": 1},
 }
 
@@ -137,7 +153,7 @@ NOMBRES_POPULARES = {
 
 ETIQUETAS = {
     "precio": "buen precio", "transporte": "bien conectado", "ocio": "mucho ambiente",
-    "tranquilidad": "tranquilo", "cultura": "oferta cultural", "salud": "servicios de salud",
+    "tranquilidad": "tranquilo", "calidad_vida": "aire limpio y zonas verdes", "cultura": "oferta cultural", "salud": "servicios de salud",
     "familia": "para familias", "deporte": "deporte", "dia_a_dia": "comercio cercano",
 }
 
@@ -251,15 +267,40 @@ def trayecto(casa, trabajo):
     return tiempos, distancia_m(casa, trabajo)
 
 
+def _parques_cerca(x, y, radio):
+    """Parques a menos de `radio` metros, midiendo hasta su BORDE (0 si estás dentro)."""
+    punto = Point(x, y)
+    dist = PARQUES.distance(punto)
+    cerca = PARQUES[dist <= radio].copy()
+    if cerca.empty:
+        return pd.DataFrame(columns=["categoria", "nombre", "x", "y", "lat", "lon", "dist_m"])
+    cerca["dist_m"] = dist[dist <= radio]
+    # Para la ruta de Google Maps: el punto del borde más cercano (o el tuyo, si ya estás dentro)
+    bordes = gpd.GeoSeries([nearest_points(g, punto)[0] for g in cerca.geometry], crs=25830)
+    wgs = bordes.to_crs(4326)
+    nombres = cerca["nombre"].fillna("Parque sin nombre")
+    return pd.DataFrame({
+        "categoria": "parques",
+        "nombre": [f"{n} ({a:.1f} ha)" for n, a in zip(nombres, cerca["area_ha"])],
+        "x": bordes.x.values, "y": bordes.y.values, "lat": wgs.y.values, "lon": wgs.x.values,
+        "dist_m": cerca["dist_m"].values,
+    })
+
+
 def lugares_cerca(lat, lon, radio=1000, tipos=None):
     """Lugares de interés a menos de `radio` metros, ordenados del más cercano al más lejano."""
     x, y = _a_metros(lat, lon)
     d = LUGARES.copy()
+    if PARQUES is not None:
+        d = d[d["categoria"] != "parques"]   # los parques se miden por su contorno, no por un punto
+    d["dist_m"] = ((d["x"] - x) ** 2 + (d["y"] - y) ** 2) ** 0.5
+    d = d[d["dist_m"] <= radio]
+    if PARQUES is not None:
+        d = pd.concat([d, _parques_cerca(x, y, radio)], ignore_index=True)
     d["tipo"] = d["categoria"].map(TIPO_DE_CATEGORIA)
     if tipos:
         d = d[d["tipo"].isin(tipos)]
-    d["dist_m"] = ((d["x"] - x) ** 2 + (d["y"] - y) ** 2) ** 0.5
-    d = d[d["dist_m"] <= radio].sort_values("dist_m")
+    d = d.sort_values("dist_m")
     d["min_andando"] = (d["dist_m"] * FACTOR_RODEO / VELOCIDAD_A_PIE).round().clip(lower=1).astype(int)
     return d
 
