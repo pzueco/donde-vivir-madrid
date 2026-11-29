@@ -27,6 +27,19 @@ if _RUTA_MODELO.exists():
 else:
     for _c in _COLS_MODELO:
         B[_c] = None
+# Tipos de barrio y barrios gemelos (notebook 11: K-Means + vecinos más cercanos)
+_RUTA_GEMELOS = CARPETA / "barrios_gemelos.parquet"
+if _RUTA_GEMELOS.exists():
+    B = B.merge(
+        pd.read_parquet(_RUTA_GEMELOS).rename(columns={"tipo": "tipo_barrio"})
+        [["cod_barrio", "tipo_barrio", "nombre_tipo", "gemelos", "parecidos"]],
+        on="cod_barrio", how="left",
+    )
+else:
+    B["tipo_barrio"], B["nombre_tipo"] = None, None
+    B["gemelos"] = [[] for _ in range(len(B))]
+    B["parecidos"] = [[] for _ in range(len(B))]
+
 COL_SUBIDA = next(c for c in B.columns if re.fullmatch(r"subida_\d{4}_\d{4}", c))
 ANO_BASE, ANO_ULTIMO = map(int, COL_SUBIDA.split("_")[1:])
 

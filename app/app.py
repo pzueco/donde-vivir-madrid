@@ -8,10 +8,11 @@ import plotly.graph_objects as go
 
 from recomendador import (
     ANO_BASE, ANO_ULTIMO, B, COL_SUBIDA, DIAS_LABORABLES, ETIQUETAS, EVOLUCION, FACTOR_RODEO,
-    INDICES, LUGARES, MIN_VIVIENDAS, PERFILES, SERIE_MADRID, TIPOS_LUGAR, VELOCIDAD_A_PIE,
-    asequibilidad, barrio_de, dentro_de_madrid, enlace_google_maps, enlace_ruta, geocodificar,
-    idx_transporte_trabajo, lugares_cerca, minutos_hasta, nombre_visible, rango_precio,
-    recomendar, trayecto,
+    INDICES, LUGARES, MIN_VIVIENDAS, PERFILES, PUNTO_BARRIO, SERIE_MADRID, TIPOS_LUGAR,
+    VELOCIDAD_A_PIE,
+    asequibilidad, barrio_de, columna_precio, dentro_de_madrid, enlace_google_maps, enlace_ruta,
+    geocodificar, idx_transporte_trabajo, lugares_cerca, minutos_hasta, nombre_visible,
+    rango_precio, recomendar, trayecto,
 )
 
 # En Hugging Face (ZeroGPU) hace falta al menos una función marcada con @spaces.GPU.
@@ -27,7 +28,9 @@ except ImportError:
 
 B_WGS84 = B.to_crs(4326)
 
-# ================================================================ configuración
+# =====================================================================================
+# CONFIGURACIÓN
+# =====================================================================================
 PARA_QUIEN = {
     "🙋  Para mí": "solo",
     "👨‍👩‍👧  Pareja o familia": "familia",
@@ -69,7 +72,6 @@ ZONAS_TRABAJO = {
     "Hospital La Paz": (40.4810, -3.6870),
     "Hospital 12 de Octubre": (40.3750, -3.6990),
 }
-ZONAS_CON_DIRECCION = [z for z, c in ZONAS_TRABAJO.items() if c]
 
 MODOS = {
     "🚇 Transporte público": "transporte",
@@ -78,21 +80,31 @@ MODOS = {
     "🚶 Andando": "andando",
 }
 
+VISTA_RECOMENDADOS = "⭐ Barrios recomendados para ti"
+VISTA_TIEMPOS = "⏱️ Cuánto tardo desde cada barrio"
+
 TIPOS_POR_DEFECTO = [
     "🍺 Bares y cafeterías", "🍽️ Restaurantes", "🌞 Terrazas", "🪩 Discotecas y bares de copas",
-    "🗿 Monumentos y lugares de interés",
-    "🏛️ Museos", "🌳 Parques", "⚽ Campos de fútbol", "💪 Gimnasios",
-    "🛒 Supermercados y mercados", "🚇 Metro, Cercanías y Metro Ligero",
+    "🗿 Monumentos y lugares de interés", "🏛️ Museos", "🌳 Parques", "⚽ Campos de fútbol",
+    "💪 Gimnasios", "🛒 Supermercados y mercados", "🚇 Metro, Cercanías y Metro Ligero",
+]
+# Lo que se resume en la ficha de cada barrio
+TIPOS_FICHA = [
+    "🚇 Metro, Cercanías y Metro Ligero", "🛒 Supermercados y mercados", "🍺 Bares y cafeterías",
+    "🍽️ Restaurantes", "🌞 Terrazas", "🌳 Parques", "💪 Gimnasios", "💊 Farmacias",
+    "🏥 Centros de salud y hospitales", "🏫 Colegios y guarderías",
 ]
 _PALETA = ["#f97316", "#db2777", "#7c3aed", "#2563eb", "#0891b2", "#16a34a", "#ca8a04", "#dc2626",
            "#9333ea", "#0d9488", "#ea580c", "#4f46e5", "#65a30d", "#be123c", "#0284c7", "#a16207",
-           "#475569", "#c026d3", "#059669", "#b45309", "#1d4ed8", "#e11d48", "#15803d"]
+           "#475569", "#c026d3", "#059669", "#b45309", "#1d4ed8", "#e11d48", "#15803d", "#7e22ce"]
 COLOR_TIPO = {t: _PALETA[i % len(_PALETA)] for i, t in enumerate(TIPOS_LUGAR)}
 MAX_EN_MAPA = 15     # lugares por tipo que se dibujan en el mapa
 MAX_EN_TABLA = 5     # lugares por tipo que salen en la tabla
+RADIO_FICHA = 800    # metros alrededor del centro del barrio
 
 NOMBRE_A_BARRIO = {nombre_visible(b): b for b in sorted(B["barrio"])}
 BARRIO_A_COD = dict(zip(B["barrio"], B["cod_barrio"]))
+NINGUNO = "— Ninguno —"
 
 FRANJAS = [
     (15, "Menos de 15 min", "#1a9850"),
@@ -108,13 +120,34 @@ FRANJAS_ESFUERZO = [
     (40, "35–40 %", "#fc8d59"),
     (1000, "Más del 40 %", "#d73027"),
 ]
+FRANJAS_MODELO = [   # diferencia entre el precio real y el que "debería" tener (%)
+    (-10, "Más de un 10 % más barato", "#1a9850"),
+    (-3, "Entre un 3 y un 10 % más barato", "#91cf60"),
+    (3, "Lo esperado (±3 %)", "#ffffbf"),
+    (10, "Entre un 3 y un 10 % más caro", "#fc8d59"),
+    (1000, "Más de un 10 % más caro", "#d73027"),
+]
 COLOR_GRIS = "#bdbdbd"
+
+TIPOS_BARRIO = {   # nombre → (color, descripción)
+    "🎉 Centro con ambiente": ("#db2777", "Lo tiene todo cerca: ocio, cultura, salud y el mejor transporte. "
+                              "A cambio, poca tranquilidad."),
+    "🏙️ Barrio completo": ("#f97316", "Buenos servicios y transporte, y mucha vida de barrio: colegios, "
+                          "deporte, comercio. El equilibrio."),
+    "🏘️ Residencial de barrio": ("#7c3aed", "En la media en todo: barrios de toda la vida, sin grandes extremos."),
+    "🌳 Periferia tranquila": ("#16a34a", "Mucha tranquilidad y espacio, pero menos servicios y peor transporte. "
+                              "Mezcla zonas de chalets y barrios alejados del centro."),
+}
+COD_A_NOMBRE = {c: nombre_visible(b) for c, b in zip(B["cod_barrio"], B["barrio"])}
+COD_A_PRECIO = dict(zip(B["cod_barrio"], B["eur_m2"]))
 
 TEXTO_DIRECCION = "…o escribe la dirección exacta (opcional, solo Madrid capital)"
 EJEMPLO_DIRECCION = "Ej.: Calle de Arturo Soria 320"
-TEXTO_2026 = "Actualizar precios a 2026 (estimación según la tendencia de cada barrio)"
+TEXTO_2026 = "Usar precios estimados de 2026 (según la tendencia de cada barrio)"
 
-# ================================================================ diseño
+# =====================================================================================
+# DISEÑO
+# =====================================================================================
 TEMA = gr.themes.Soft(
     primary_hue="orange",
     secondary_hue="violet",
@@ -123,47 +156,68 @@ TEMA = gr.themes.Soft(
     font=[gr.themes.GoogleFont("Poppins"), "ui-sans-serif", "sans-serif"],
 )
 
+# Foto: Gran Vía y Edificio Metrópolis desde el Círculo de Bellas Artes.
+# Autor: Guzmán Lozano · Licencia CC BY 2.0 · Wikimedia Commons ("Vista de Madrid - Centro 14.jpg")
+FOTO_PORTADA = "https://commons.wikimedia.org/wiki/Special:FilePath/Vista_de_Madrid_-_Centro_14.jpg?width=1920"
+
 CSS = """
 .gradio-container { max-width: 1400px !important; margin: auto !important; }
 
-/* ---------- Portada ---------- */
+/* ---------- Portada con foto ---------- */
 .hero {
     position: relative; overflow: hidden; border-radius: 28px;
-    padding: 56px 48px 140px;
-    background: linear-gradient(135deg, #0f172a 0%, #312e81 45%, #9d174d 75%, #ea580c 100%);
-    color: white; box-shadow: 0 20px 50px rgba(49, 46, 129, 0.35);
+    min-height: 430px; padding: 64px 52px 56px;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    background:
+        linear-gradient(100deg, rgba(15, 23, 42, 0.92) 0%, rgba(30, 27, 75, 0.78) 38%,
+                        rgba(157, 23, 77, 0.35) 70%, rgba(234, 88, 12, 0.15) 100%),
+        url('FOTO_PORTADA') center 35% / cover no-repeat,
+        linear-gradient(135deg, #0f172a 0%, #312e81 45%, #9d174d 75%, #ea580c 100%);
+    color: white; box-shadow: 0 24px 60px rgba(49, 46, 129, 0.35);
 }
-.hero h1 { font-size: 3rem; font-weight: 800; margin: 0 0 12px; color: white !important; line-height: 1.1; }
-.hero .subtitulo { font-size: 1.2rem; max-width: 720px; opacity: 0.92; color: white !important; margin: 0; }
-.hero .chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; position: relative; z-index: 2; }
+.hero .etiqueta {
+    display: inline-block; width: fit-content; margin-bottom: 14px; padding: 6px 14px;
+    border-radius: 999px; font-size: 0.85rem; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase; background: linear-gradient(90deg, #f97316, #db2777); color: white;
+}
+.hero h1 { font-size: 3.4rem; font-weight: 800; margin: 0 0 14px; color: white !important; line-height: 1.05; }
+.hero .subtitulo { font-size: 1.2rem; max-width: 640px; opacity: 0.95; color: white !important; margin: 0; }
+.hero .chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
 .hero .chip {
     background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.3);
     backdrop-filter: blur(8px); padding: 8px 16px; border-radius: 999px;
     font-weight: 600; font-size: 0.92rem; color: white;
 }
-.hero .sol {
-    position: absolute; right: 9%; top: 22%; width: 150px; height: 150px; border-radius: 50%;
-    background: radial-gradient(circle, #fde68a 0%, #fb923c 55%, rgba(251, 146, 60, 0) 72%);
-    opacity: 0.9;
+.hero .credito {
+    position: absolute; right: 18px; bottom: 12px; font-size: 0.72rem; opacity: 0.75; color: white;
 }
-.hero .estrella { position: absolute; width: 3px; height: 3px; background: white; border-radius: 50%; opacity: 0.7; }
-.hero svg.skyline { position: absolute; bottom: 0; left: 0; width: 100%; height: 130px; }
+.hero .credito a { color: white !important; }
+
+/* ---------- Pasos ---------- */
+.pasos { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 20px 0 4px; }
+.paso {
+    border-radius: 18px; padding: 16px 18px; border: 1px solid var(--border-color-primary);
+    background: var(--background-fill-secondary);
+}
+.paso b { display: block; font-size: 1.05rem; margin-bottom: 4px; }
+.paso span { font-size: 0.9rem; opacity: 0.8; }
+@media (max-width: 900px) { .pasos { grid-template-columns: repeat(2, 1fr); } .hero h1 { font-size: 2.4rem; } }
 
 /* ---------- ¿Para quién buscas? ---------- */
-.titulo-seccion { font-size: 1.4rem; font-weight: 800; margin: 26px 0 6px; }
-#para-quien .wrap { display: grid !important; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.titulo-seccion { font-size: 1.35rem; font-weight: 800; margin: 4px 0 8px; }
+#para-quien .wrap { display: grid !important; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 #para-quien label {
-    justify-content: center !important; padding: 26px 18px !important;
-    border-radius: 20px !important; border: 2px solid var(--border-color-primary) !important;
-    font-size: 1.2rem !important; font-weight: 700 !important;
+    justify-content: center !important; padding: 20px 14px !important;
+    border-radius: 18px !important; border: 2px solid var(--border-color-primary) !important;
+    font-size: 1.12rem !important; font-weight: 700 !important;
     background: var(--background-fill-secondary) !important;
     transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
 }
-#para-quien label:hover { transform: translateY(-4px); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.12); }
+#para-quien label:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12); }
 #para-quien label.selected {
     border-color: #f97316 !important;
     background: linear-gradient(135deg, rgba(249, 115, 22, 0.18), rgba(124, 58, 237, 0.18)) !important;
-    box-shadow: 0 12px 30px rgba(249, 115, 22, 0.3);
+    box-shadow: 0 10px 26px rgba(249, 115, 22, 0.3);
 }
 #para-quien input[type="radio"] { display: none !important; }
 
@@ -174,45 +228,50 @@ CSS = """
     box-shadow: 0 10px 35px rgba(15, 23, 42, 0.08);
     border: 1px solid var(--border-color-primary);
 }
-#pestanas button[role="tab"] { font-size: 1.05rem !important; font-weight: 700 !important; padding: 12px 20px !important; }
+#tus-datos { border-left: 6px solid #f97316 !important; }
+#pestanas > div > button[role="tab"], #pestanas button[role="tab"] {
+    font-size: 1.05rem !important; font-weight: 700 !important; padding: 12px 18px !important;
+}
 .boton-principal button, button.boton-principal {
-    font-size: 1.1rem !important; font-weight: 700 !important; padding: 14px !important;
+    font-size: 1.08rem !important; font-weight: 700 !important; padding: 13px !important;
     border-radius: 14px !important; border: none !important; color: white !important;
     background: linear-gradient(90deg, #f97316, #db2777) !important;
     box-shadow: 0 8px 22px rgba(219, 39, 119, 0.3);
 }
-.resumen { font-size: 1.05rem; }
-.pie { opacity: 0.7; font-size: 0.85rem; margin-top: 24px; }
-"""
+.intro { opacity: 0.85; margin-bottom: 6px; }
+.resumen { font-size: 1.02rem; }
+.pie { opacity: 0.7; font-size: 0.85rem; margin-top: 24px; text-align: center; }
+""".replace("FOTO_PORTADA", FOTO_PORTADA)
 
-# Estrellas pequeñas en el cielo de la portada
-_ESTRELLAS = "".join(
-    f'<div class="estrella" style="left:{x}%; top:{y}%;"></div>'
-    for x, y in [(5, 12), (14, 30), (22, 8), (31, 22), (44, 10), (52, 28), (61, 6), (68, 18), (77, 9), (93, 14), (88, 34), (38, 36)]
-)
-
-PORTADA = f"""
+PORTADA = """
 <div class="hero">
-  {_ESTRELLAS}
-  <div class="sol"></div>
+  <span class="etiqueta">Datos abiertos · Machine learning</span>
   <h1>¿Dónde vivir<br>en Madrid?</h1>
-  <p class="subtitulo">Encuentra tu barrio según tu presupuesto, dónde trabajas o estudias y lo que te importa.
-  Con tiempos reales en transporte público y precios oficiales de alquiler.</p>
+  <p class="subtitulo">Encuentra tu barrio según tu presupuesto, dónde trabajas y lo que te importa.
+  Con tiempos reales en transporte público, precios oficiales de alquiler y un modelo que te dice
+  qué barrios están baratos para lo que ofrecen.</p>
   <div class="chips">
     <span class="chip">🏘️ 131 barrios</span>
     <span class="chip">🚇 842.456 trayectos calculados</span>
-    <span class="chip">📈 14 años de precios</span>
+    <span class="chip">🍺 45.000 lugares</span>
+    <span class="chip">🤖 Modelo LightGBM + SHAP</span>
     <span class="chip">🗺️ 100 % datos abiertos</span>
   </div>
-  <svg class="skyline" viewBox="0 0 1200 130" preserveAspectRatio="none">
-    <path fill="rgba(15,23,42,0.55)" d="M0 130 V95 H60 V80 H95 V100 H150 V70 H190 V90 H250 V60 H280 V85 H340 V75 H400 V95 H460 V65 H500 V88 H560 V72 H620 V96 H680 V68 H730 V86 H790 V58 H830 V82 H890 V74 H950 V92 H1010 V66 H1060 V84 H1120 V78 H1200 V130 Z"/>
-    <path fill="rgba(15,23,42,0.92)" d="M0 130 V105 H40 V88 H70 V110 H110 V78 H128 V66 H146 V78 H165 V100 H215 V84 H255 V96 H300 V50 H312 V28 H320 V12 H328 V28 H336 V50 H350 V98 H400 V82 H440 V108 H490 V74 H530 V90 H575 V62 H612 V100 H660 V80 H700 V44 H716 V30 H732 V44 H752 V92 H800 V76 H850 V100 H895 V70 H935 V86 H985 V56 H1022 V94 H1070 V84 H1115 V104 H1160 V90 H1200 V130 Z"/>
-  </svg>
+  <div class="credito">Foto: Guzmán Lozano ·
+    <a href="https://creativecommons.org/licenses/by/2.0/" target="_blank">CC BY 2.0</a> · Wikimedia Commons</div>
+</div>
+<div class="pasos">
+  <div class="paso"><b>1 · 👤 Cuéntanos quién eres</b><span>Para quién buscas, presupuesto y dónde trabajas. Una sola vez.</span></div>
+  <div class="paso"><b>2 · 🔍 Encuentra tu barrio</b><span>Los que mejor encajan contigo, en el mapa.</span></div>
+  <div class="paso"><b>3 · 🏘️ Mira su ficha</b><span>Precio, tiempos, qué tiene cerca y si está caro.</span></div>
+  <div class="paso"><b>4 · 🏡 Revisa un piso</b><span>¿Te cobran de más? ¿Qué hay alrededor?</span></div>
 </div>
 """
 
 
-# ================================================================ dónde trabajas
+# =====================================================================================
+# UTILIDADES
+# =====================================================================================
 def resolver_trabajo(zona, direccion):
     """Devuelve (coordenadas, nombre para mostrar, aviso, ok).
     Si se ha escrito una dirección, tiene prioridad sobre la zona elegida."""
@@ -229,11 +288,35 @@ def resolver_trabajo(zona, direccion):
                 f"⚠️ «{encontrada}» está fuera del municipio de Madrid. "
                 "Por ahora solo calculamos destinos dentro de Madrid capital."
             ), False
-        return (lat, lon), "tu dirección", f"📍 Hemos entendido: *{encontrada}*", True
+        return (lat, lon), "tu trabajo", f"📍 Tu trabajo: *{encontrada}*", True
     return ZONAS_TRABAJO[zona], zona, "", True
 
 
-# ================================================================ utilidades de mapa
+def es_compartido(para_quien):
+    return PARA_QUIEN[para_quien] == "compartir"
+
+
+def dividir_entre(para_quien, habitaciones):
+    return int(habitaciones) if es_compartido(para_quien) else 1
+
+
+def fila_barrio(nombre):
+    return B[B["barrio"] == NOMBRE_A_BARRIO[nombre]].iloc[0]
+
+
+def texto_minutos(mn):
+    if mn is None or pd.isna(mn):
+        return "más de 1 h 30"
+    if mn >= 60:
+        return f"{int(mn // 60)} h {int(mn % 60)} min"
+    return f"{mn:.0f} min"
+
+
+def euros(x):
+    return f"{x:,.0f} €".replace(",", ".")
+
+
+# ---------------------------------------------------------------- mapas
 def mapa_base():
     return folium.Map(location=[40.42, -3.70], zoom_start=11, tiles="OpenStreetMap")
 
@@ -246,11 +329,15 @@ def marcar_trabajo(m, coords):
         ).add_to(m)
 
 
-def a_iframe(m, limites=None):
+def limites_de(gdf, margen=0.004):
+    xmin, ymin, xmax, ymax = gdf.total_bounds
+    return [[ymin - margen, xmin - margen], [ymax + margen, xmax + margen]]
+
+
+def a_iframe(m, limites=None, alto=600):
     """Mapa → iframe. Por defecto encuadra todo Madrid; si no, los límites [[s, o], [n, e]]."""
     if limites is None:
-        xmin, ymin, xmax, ymax = B_WGS84.total_bounds
-        limites = [[ymin, xmin], [ymax, xmax]]
+        limites = limites_de(B_WGS84, 0)
     m.fit_bounds(limites)
 
     # Recalcular tamaño y encuadre cuando el mapa se hace visible o cambia de tamaño
@@ -270,7 +357,7 @@ def a_iframe(m, limites=None):
     pagina = m.get_root().render()
     return (
         f'<iframe srcdoc="{html.escape(pagina)}" '
-        f'style="width:100%; height:600px; border:none; border-radius:18px;"></iframe>'
+        f'style="width:100%; height:{alto}px; border:none; border-radius:18px;"></iframe>'
     )
 
 
@@ -311,15 +398,9 @@ def mapa_coloreado(d, campos, alias, coords=None):
     return a_iframe(m)
 
 
-def texto_minutos(mn):
-    if pd.isna(mn):
-        return "más de 2 h"
-    if mn >= 60:
-        return f"{int(mn // 60)} h {int(mn % 60)} min"
-    return f"{mn:.0f} min"
-
-
-# ================================================================ pestaña 1: recomendador
+# =====================================================================================
+# 👤 TUS DATOS
+# =====================================================================================
 def cambiar_para_quien(opcion):
     """Adapta habitaciones, presupuesto, perfil y pesos a quién busca."""
     c = CONFIG_PARA_QUIEN[PARA_QUIEN[opcion]]
@@ -340,6 +421,9 @@ def pesos_de_perfil(perfil):
     return [PERFILES[perfil].get(k, 0) for k in INDICES]
 
 
+# =====================================================================================
+# 🔍 ENCUENTRA TU BARRIO
+# =====================================================================================
 def mapa_recomendacion(res, coords):
     m = mapa_base()
     B_WGS84.explore(
@@ -385,19 +469,14 @@ def resumen_coste(res, valor_hora):
     return texto
 
 
-def buscar(para_quien, habitaciones, presupuesto, m2, zona, direccion, max_minutos,
-           valor_hora, usar_2026, *valores):
-    coords, _, aviso, ok = resolver_trabajo(zona, direccion)
-    if not ok:
-        return "", pd.DataFrame(), aviso
-
+def recomendados(para_quien, habitaciones, presupuesto, m2, coords, aviso, max_minutos,
+                 valor_hora, usar_2026, valores):
     pesos = dict(zip(INDICES, valores))
     if sum(pesos.values()) == 0:
-        return "<p>Sube al menos uno de los deslizadores.</p>", pd.DataFrame(), aviso
+        return "<p>Sube al menos uno de los deslizadores de «Lo que te importa».</p>", pd.DataFrame(), aviso
 
-    compartir = PARA_QUIEN[para_quien] == "compartir"
-    dividir = int(habitaciones) if compartir else 1
-
+    compartir = es_compartido(para_quien)
+    dividir = dividir_entre(para_quien, habitaciones)
     minutos = minutos_hasta(*coords) if coords else None
     res = recomendar(presupuesto, m2, pesos, minutos=minutos, max_minutos=max_minutos,
                      valor_hora=valor_hora, usar_2026=usar_2026, dividir_entre=dividir)
@@ -417,33 +496,269 @@ def buscar(para_quien, habitaciones, presupuesto, m2, zona, direccion, max_minut
     tabla = (
         tabla.drop(columns="cod_barrio")
         .rename(columns={
-            "nombre": "Barrio",
-            "distrito": "Distrito",
-            "puntuacion": "Puntuación",
-            "alquiler_estimado": texto_alquiler,
-            "minutos_trabajo": "Minutos de trayecto",
-            "horas_ano": "Horas al año en transporte",
-            "coste_real": "Coste real (€/mes)",
-            "por_que": "Por qué",
-            "dist_tren_m": "Tren más cercano (m)",
-            "como_llegar": "Cómo llegar",
+            "nombre": "Barrio", "distrito": "Distrito", "puntuacion": "Puntuación",
+            "alquiler_estimado": texto_alquiler, "minutos_trabajo": "Minutos de trayecto",
+            "horas_ano": "Horas al año en transporte", "coste_real": "Coste real (€/mes)",
+            "por_que": "Por qué", "dist_tren_m": "Tren más cercano (m)", "como_llegar": "Cómo llegar",
         })
         .astype(str)
     )
 
-    partes = [aviso]
+    partes = [aviso, f"### ⭐ Tus {len(res)} mejores barrios\n*Mira su ficha completa en la pestaña 🏘️.*"]
     if compartir:
         partes.append(
             f"🎓 **Precio por habitación** = alquiler de un piso de {m2:.0f} m² ÷ {dividir} habitaciones. "
-            "Es orientativo: alquilar una habitación suelta suele salir algo más caro, porque suele "
-            "incluir muebles, gastos o la gestión del propietario."
+            "Es orientativo: una habitación suelta suele salir algo más cara (muebles, gastos, gestión)."
         )
     partes.append(resumen_coste(res, valor_hora))
-    resumen = "\n\n".join(t for t in partes if t)
-    return mapa_recomendacion(res, coords), tabla, resumen
+    return mapa_recomendacion(res, coords), tabla, "\n\n".join(t for t in partes if t)
 
 
-# ================================================================ pestaña 2: tu casa y alrededores
+def tiempos_desde_barrios(coords, nombre_trabajo, aviso, modo_texto, m2, dividir, usar_2026):
+    modo = MODOS[modo_texto]
+    d = B_WGS84.copy()
+    d["minutos"] = d["cod_barrio"].map(minutos_hasta(*coords, modo=modo))
+    d["color"] = d["minutos"].apply(lambda x: color_por_franja(x, FRANJAS, 90))
+    d["minutos_txt"] = d["minutos"].apply(texto_minutos)
+
+    resumen = (
+        f"### ⏱️ Hasta {nombre_trabajo}, {modo_texto.lower()}\n"
+        f"**{(d['minutos'] <= 15).sum()}** barrios a menos de 15 min · "
+        f"**{(d['minutos'] <= 30).sum()}** a menos de 30 · "
+        f"**{(d['minutos'] <= 45).sum()}** a menos de 45 (de 131)."
+    )
+    fiables = d[(d["minutos"] <= 30) & (d["n_viviendas"] >= MIN_VIVIENDAS)]
+    if not fiables.empty:
+        barato = fiables.loc[fiables["eur_m2"].idxmin()]
+        resumen += (
+            f"\n\n💡 El barrio más barato a menos de 30 minutos es "
+            f"**{nombre_visible(barato['barrio'])}**: {barato['eur_m2']:.1f} €/m² y {barato['minutos']:.0f} min."
+        )
+    if modo == "coche":
+        resumen += "\n\n*En coche, sin tráfico: en hora punta los tiempos reales pueden ser bastante mayores.*"
+    if aviso:
+        resumen = f"{aviso}\n\n{resumen}"
+
+    col = columna_precio(usar_2026)
+    cerca = d[(d["minutos"] <= 45) & (d["n_viviendas"] >= MIN_VIVIENDAS)].sort_values("minutos")
+    texto_alquiler = "Alquiler por habitación (€)" if dividir > 1 else "Alquiler del piso (€)"
+    tabla = pd.DataFrame({
+        "Barrio": cerca["barrio"].map(nombre_visible),
+        "Distrito": cerca["distrito"],
+        "Minutos": cerca["minutos"].round(0).astype(int),
+        "€/m²": cerca[col].round(1),
+        texto_alquiler: (cerca[col] * m2 / dividir).round(0).astype(int),
+    })
+    mapa = mapa_coloreado(d, ["barrio", "distrito", "minutos_txt"], ["Barrio", "Distrito", modo_texto], coords)
+    return leyenda(FRANJAS, "Más de 90 min") + mapa, tabla, resumen
+
+
+def encontrar(vista, modo_texto, para_quien, habitaciones, presupuesto, m2, zona, direccion,
+              usar_2026, max_minutos, valor_hora, *valores):
+    coords, nombre_trabajo, aviso, ok = resolver_trabajo(zona, direccion)
+    if not ok:
+        return "", pd.DataFrame(), aviso
+    if vista == VISTA_TIEMPOS:
+        if coords is None:
+            return ("", pd.DataFrame(),
+                    "👤 Para ver los tiempos, elige **dónde trabajas o estudias** arriba, en *Tus datos*.")
+        return tiempos_desde_barrios(coords, nombre_trabajo, aviso, modo_texto, m2,
+                                     dividir_entre(para_quien, habitaciones), usar_2026)
+    return recomendados(para_quien, habitaciones, presupuesto, m2, coords, aviso, max_minutos,
+                        valor_hora, usar_2026, valores)
+
+
+def cambiar_vista(vista):
+    return gr.Radio(visible=vista == VISTA_TIEMPOS)
+
+
+# =====================================================================================
+# 🏘️ FICHA DE BARRIO
+# =====================================================================================
+def _modelo_fiable(d):
+    return d["diferencia_pct"].notna() & (d["n_viviendas"] >= MIN_VIVIENDAS) & (d["n_secciones"] >= 3)
+
+
+def texto_modelo(fila):
+    """Veredicto del modelo de precio (LightGBM + SHAP) para un barrio."""
+    if not _modelo_fiable(fila.to_frame().T).iloc[0]:
+        return "*No hay datos suficientes en este barrio para compararlo con el modelo.*"
+    dif = fila["diferencia_pct"]
+    if dif <= -0.03:
+        veredicto = f"🟢 **Un {abs(dif):.0%} más barato** de lo que cabría esperar por lo que ofrece."
+        lectura = ("Puede ser una buena oportunidad... o tener algo que el modelo no ve "
+                   "(viviendas más antiguas, menos renta, ruido). Merece la pena visitarlo.")
+    elif dif >= 0.03:
+        veredicto = f"🔴 **Un {dif:.0%} más caro** de lo que cabría esperar por lo que ofrece."
+        lectura = ("Aquí se paga un extra por cosas que el modelo no mide: el tipo de vivienda "
+                   "(chalets, urbanizaciones), la tranquilidad o el prestigio de la zona.")
+    else:
+        veredicto = "🟡 **Cuesta lo esperado** para lo que ofrece."
+        lectura = "Su precio encaja con su transporte, servicios y ocio."
+    return (
+        f"{veredicto}\n"
+        f"- Precio real **{fila['eur_m2']:.1f} €/m²** · según lo que ofrece **{fila['eur_m2_modelo']:.1f} €/m²**\n"
+        f"- Lo que más pesa en su precio: {fila['motivos_precio']}\n\n{lectura}"
+    )
+
+
+def mapa_ficha(nombres, coords):
+    m = mapa_base()
+    folium.GeoJson(
+        B_WGS84[["barrio", "geometry"]].to_json(),
+        style_function=lambda f: {"fillColor": "#94a3b8", "color": "#94a3b8", "weight": 0.5, "fillOpacity": 0.05},
+        tooltip=folium.GeoJsonTooltip(fields=["barrio"], aliases=["Barrio"]),
+    ).add_to(m)
+    seleccion = B_WGS84[B_WGS84["barrio"].isin([NOMBRE_A_BARRIO[n] for n in nombres])]
+    for (_, f), color in zip(seleccion.iterrows(), ["#f97316", "#7c3aed"]):
+        folium.GeoJson(
+            f["geometry"].__geo_interface__,
+            style_function=lambda _, c=color: {"fillColor": c, "color": c, "weight": 3, "fillOpacity": 0.35},
+            tooltip=nombre_visible(f["barrio"]),
+        ).add_to(m)
+    marcar_trabajo(m, coords)
+    return a_iframe(m, limites_de(seleccion, 0.01), alto=520)
+
+
+def radar(nombres, coords, tiempos_tp):
+    etiquetas = {k: ETIQUETAS[k].capitalize() for k in INDICES}
+    if coords:
+        etiquetas["transporte"] = "Cerca de tu trabajo"
+    ejes = [etiquetas[k] for k in INDICES]
+    fig = go.Figure()
+    for nombre, color in zip(nombres, ["#f97316", "#7c3aed"]):
+        fila = fila_barrio(nombre)
+        valores = {k: fila[f"idx_{k}"] for k in INDICES}
+        if coords:
+            mn = tiempos_tp.get(fila["cod_barrio"])
+            valores["transporte"] = 0 if pd.isna(mn) else float(idx_transporte_trabajo(pd.Series([mn])).iloc[0])
+        r = [valores[k] * 100 for k in INDICES]
+        fig.add_trace(go.Scatterpolar(
+            r=r + [r[0]], theta=ejes + [ejes[0]], fill="toself", name=nombre,
+            line={"color": color, "width": 3}, opacity=0.65,
+        ))
+    fig.update_layout(
+        title="Su perfil (0 = de los peores de Madrid, 100 = de los mejores)",
+        polar={"radialaxis": {"visible": True, "range": [0, 100]}},
+        showlegend=True, height=460, margin={"l": 60, "r": 60, "t": 60, "b": 40},
+        legend={"orientation": "h", "y": -0.1}, font={"family": "Poppins, sans-serif"},
+    )
+    return fig
+
+
+def grafico_evolucion(nombres):
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=SERIE_MADRID.index, y=SERIE_MADRID.values, name="Madrid (media)",
+                             line={"color": "#0f172a", "width": 4}))
+    for nombre, color in zip(nombres, ["#f97316", "#7c3aed", "#0891b2", "#16a34a", "#db2777"]):
+        fila = fila_barrio(nombre)
+        serie = EVOLUCION[EVOLUCION["cod_barrio"] == fila["cod_barrio"]].sort_values("ano")
+        fig.add_trace(go.Scatter(x=serie["ano"], y=serie["eur_m2"], mode="lines+markers", name=nombre,
+                                 line={"width": 3, "color": color}))
+        if pd.notna(fila["eur_m2_estimado_2026"]) and not serie.empty:
+            fig.add_trace(go.Scatter(
+                x=[serie["ano"].iloc[-1], 2026], y=[serie["eur_m2"].iloc[-1], fila["eur_m2_estimado_2026"]],
+                mode="lines", line={"dash": "dot", "color": color}, showlegend=False,
+            ))
+    fig.update_layout(
+        title="Evolución del alquiler (€/m² al mes; puntos = estimación 2026)", height=460,
+        legend={"orientation": "h", "y": -0.2}, margin={"l": 40, "r": 20, "t": 60, "b": 40},
+        font={"family": "Poppins, sans-serif"},
+    )
+    return fig
+
+
+def bloque_precio(nombre, m2, dividir, usar_2026, sueldo):
+    fila = fila_barrio(nombre)
+    col = columna_precio(usar_2026)
+    ano = 2026 if usar_2026 else ANO_ULTIMO
+    alquiler = fila[col] * m2 / dividir
+    que = f"por habitación (piso de {m2:.0f} m² ÷ {dividir})" if dividir > 1 else f"por un piso de {m2:.0f} m²"
+    texto = f"**{fila[col]:.1f} €/m²** ({ano}) → unos **{euros(alquiler)} al mes** {que}"
+    r = rango_precio(fila["cod_barrio"], m2, usar_2026)
+    if pd.notna(r["p25"]) and pd.notna(r["p75"]):
+        texto += f"\n- Lo habitual en el barrio: entre **{euros(r['p25'] / dividir)} y {euros(r['p75'] / dividir)}**"
+    if pd.notna(fila[COL_SUBIDA]):
+        texto += f"\n- Ha subido un **{fila[COL_SUBIDA]:+.0%}** entre {ANO_BASE} y {ANO_ULTIMO}"
+    if sueldo and sueldo > 0:
+        esfuerzo = alquiler / sueldo * 100
+        icono = "🟢" if esfuerzo <= 30 else "🟡" if esfuerzo <= 35 else "🔴"
+        texto += f"\n- {icono} Supondría el **{esfuerzo:.0f} %** de tu sueldo neto"
+    if fila["n_viviendas"] < MIN_VIVIENDAS:
+        texto += "\n\n⚠️ *Pocos contratos registrados: tómalo con cautela.*"
+    return texto
+
+
+def bloque_trabajo(cod, coords, nombre_trabajo):
+    filas = ["| ¿Cómo? | Tiempo | Ruta |", "|---|---|---|"]
+    for texto, modo in MODOS.items():
+        mn = minutos_hasta(*coords, modo=modo).get(cod)
+        filas.append(f"| {texto} | **{texto_minutos(mn)}** | [Google Maps]({enlace_google_maps(cod, coords, modo)}) |")
+    return f"#### 💼 Hasta {nombre_trabajo}\n" + "\n".join(filas)
+
+
+def bloque_cerca(cod):
+    if LUGARES.empty:
+        return ""
+    lat, lon = PUNTO_BARRIO[cod]
+    d = lugares_cerca(lat, lon, RADIO_FICHA, TIPOS_FICHA)
+    cuenta = d["tipo"].value_counts()
+    partes = [f"{t.split(' ')[0]} **{cuenta.get(t, 0)}** {t.split(' ', 1)[1].lower()}" for t in TIPOS_FICHA]
+    return (f"#### 🧭 Qué tiene cerca (a {RADIO_FICHA} m de su centro)\n" + " · ".join(partes))
+
+
+def bloque_gemelos(fila):
+    gemelos = fila["gemelos"]
+    if fila["nombre_tipo"] is None or pd.isna(fila["nombre_tipo"]) or gemelos is None or len(gemelos) == 0:
+        return ""
+    lineas = [f"#### 🧩 Barrios parecidos\nEs un barrio de tipo **{fila['nombre_tipo']}**. "
+              "Los que más se le parecen por lo que ofrecen (sin contar el precio):"]
+    for cod, parecido in zip(gemelos, fila["parecidos"]):
+        dif = COD_A_PRECIO[cod] / fila["eur_m2"] - 1
+        icono = "🟢" if dif <= -0.05 else "🔴" if dif >= 0.05 else "🟡"
+        lineas.append(f"- **{COD_A_NOMBRE[cod]}** · {parecido} % parecido · {COD_A_PRECIO[cod]:.1f} €/m² "
+                      f"{icono} {dif:+.0%}")
+    return "\n".join(lineas)
+
+
+def ficha(nombre, otro, para_quien, habitaciones, m2, zona, direccion, usar_2026, sueldo):
+    coords, nombre_trabajo, aviso, ok = resolver_trabajo(zona, direccion)
+    if not ok:
+        coords = None
+    dividir = dividir_entre(para_quien, habitaciones)
+    nombres = [nombre] + ([otro] if otro and otro != NINGUNO and otro != nombre else [])
+
+    columnas = []
+    for n in nombres:
+        fila = fila_barrio(n)
+        partes = [
+            f"## {n}\n*{fila['distrito']}*",
+            "#### 💶 Precio\n" + bloque_precio(n, m2, dividir, usar_2026, sueldo),
+            "#### 🤖 ¿Caro o barato para lo que ofrece?\n" + texto_modelo(fila),
+            bloque_gemelos(fila),
+        ]
+        if coords:
+            partes.append(bloque_trabajo(fila["cod_barrio"], coords, nombre_trabajo))
+        partes.append(bloque_cerca(fila["cod_barrio"]))
+        columnas.append("\n\n".join(p for p in partes if p))
+
+    if not coords:
+        nota = "👤 Elige **dónde trabajas** en *Tus datos* para ver cuánto tardarías desde aquí."
+    else:
+        nota = aviso
+    texto_a = (nota + "\n\n" if nota else "") + columnas[0]
+    texto_b = columnas[1] if len(columnas) > 1 else ""
+
+    tiempos_tp = minutos_hasta(*coords) if coords else {}
+    return (
+        texto_a, gr.Markdown(texto_b, visible=bool(texto_b)),
+        mapa_ficha(nombres, coords), radar(nombres, coords, tiempos_tp), grafico_evolucion(nombres),
+    )
+
+
+# =====================================================================================
+# 🏡 UN PISO CONCRETO
+# =====================================================================================
 def mapa_casa(casa, trabajo, radio, d):
     m = mapa_base()
     folium.Circle(casa, radius=radio, color="#f97316", weight=2, fill=True, fill_opacity=0.06).add_to(m)
@@ -454,74 +769,96 @@ def mapa_casa(casa, trabajo, radio, d):
                 fill=True, fill_color=COLOR_TIPO[tipo], fill_opacity=0.95,
                 tooltip=f"{tipo} · {p['nombre']} · {p['min_andando']} min andando",
             ).add_to(m)
-    folium.Marker(casa, tooltip="Tu casa", icon=folium.Icon(color="green", icon="home", prefix="fa")).add_to(m)
+    folium.Marker(casa, tooltip="El piso", icon=folium.Icon(color="green", icon="home", prefix="fa")).add_to(m)
     marcar_trabajo(m, trabajo)
 
-    # Encuadre: el círculo alrededor de casa
     lat, lon = casa
     dlat = radio / 111_000 * 1.15
     dlon = dlat / max(0.1, math.cos(math.radians(lat)))
     return a_iframe(m, [[lat - dlat, lon - dlon], [lat + dlat, lon + dlon]])
 
 
-def mi_casa(direccion_casa, zona, direccion_trabajo, radio, tipos):
+def veredicto_precio(nombre, m2, precio, usar_2026):
+    """¿El precio del anuncio es normal para el barrio? (percentiles de los contratos reales)."""
+    r = rango_precio(BARRIO_A_COD[NOMBRE_A_BARRIO[nombre]], m2, usar_2026)
+    if pd.isna(r["p25"]) or pd.isna(r["p75"]):
+        return f"No tenemos suficientes datos de precios en **{nombre}** para valorar el anuncio."
+    if precio < r["p25"]:
+        veredicto = "🟢 **Barato para la zona**: más barato que el 75 % de los contratos del barrio."
+    elif precio <= r["mediana"]:
+        veredicto = "🟢 **Precio normal, tirando a barato**: por debajo del precio típico del barrio."
+    elif precio <= r["p75"]:
+        veredicto = "🟡 **Precio normal, tirando a caro**: por encima del típico, pero dentro de lo habitual."
+    elif precio <= r["p75"] * 1.15:
+        veredicto = "🟠 **Caro**: más caro que el 75 % de los contratos del barrio."
+    else:
+        veredicto = "🔴 **Muy caro**: bastante por encima de lo que se paga en el barrio."
+    dif = precio / r["mediana"] - 1
+    texto = (
+        f"### 💶 ¿Te están cobrando de más?\n{veredicto}\n"
+        f"- Anuncio: **{euros(precio)}/mes** ({precio / m2:.1f} €/m²), un **{dif:+.0%}** respecto al precio típico\n"
+        f"- En {nombre}, la mitad de los contratos de {m2:.0f} m² están entre "
+        f"**{euros(r['p25'])} y {euros(r['p75'])}**"
+    )
+    if not r["fiable"]:
+        texto += "\n\n⚠️ *Este barrio tiene pocos contratos registrados: tómalo con cautela.*"
+    return texto + ("\n\n*Referencia: el precio también depende del estado, la planta, si está amueblado... "
+                    "Los datos son de contratos declarados, no de anuncios.*")
+
+
+def piso(direccion_casa, precio, m2_piso, radio, tipos, zona, direccion_trabajo, usar_2026):
+    vacio = pd.DataFrame()
     if not direccion_casa or not direccion_casa.strip():
-        return ("", "Escribe la dirección de tu casa (o la del piso que estás mirando).", "", pd.DataFrame())
+        return "", "Escribe la dirección del piso.", "", vacio
     r = geocodificar(direccion_casa)
     if r is None:
-        return ("", f"⚠️ No hemos encontrado «{direccion_casa}». Prueba con calle, número y barrio.",
-                "", pd.DataFrame())
+        return "", f"⚠️ No hemos encontrado «{direccion_casa}». Prueba con calle, número y barrio.", "", vacio
     lat, lon, encontrada = r
     if not dentro_de_madrid(lat, lon):
-        return ("", f"⚠️ «{encontrada}» está fuera del municipio de Madrid. Por ahora solo cubrimos Madrid capital.",
-                "", pd.DataFrame())
+        return "", f"⚠️ «{encontrada}» está fuera del municipio de Madrid. Por ahora solo cubrimos Madrid capital.", "", vacio
     casa = (lat, lon)
 
-    # ---- Tu casa y el trayecto al trabajo
+    # ---- El piso: barrio, precio y trayecto al trabajo
     fila = barrio_de(lat, lon)
-    partes = [f"📍 **Tu casa:** *{encontrada}*"]
+    partes = [f"📍 *{encontrada}*"]
     if fila is not None:
-        partes.append(f"🏘️ Barrio de **{nombre_visible(fila['barrio'])}** ({fila['distrito']}) · "
-                      f"{fila['eur_m2']:.1f} €/m² de alquiler")
+        nombre = nombre_visible(fila["barrio"])
+        partes.append(f"🏘️ Barrio de **{nombre}** ({fila['distrito']}) · "
+                      f"{fila['eur_m2']:.1f} €/m² · *ficha completa en la pestaña 🏘️*")
+        if precio and precio > 0 and m2_piso and m2_piso > 0:
+            partes.append(veredicto_precio(nombre, m2_piso, precio, usar_2026))
 
     coords_trabajo, nombre_trabajo, aviso, ok = resolver_trabajo(zona, direccion_trabajo)
     if not ok:
         partes.append(aviso)
         coords_trabajo = None
     elif coords_trabajo:
-        if aviso:
-            partes.append(aviso)
         tiempos, dist = trayecto(casa, coords_trabajo)
-        destino = "al trabajo" if nombre_trabajo == "tu dirección" else f"a {nombre_trabajo}"
         filas = ["| ¿Cómo? | Tiempo aprox. | Ruta exacta |", "|---|---|---|"]
         for texto, modo in MODOS.items():
-            mn = tiempos[modo]
-            filas.append(f"| {texto} | **{texto_minutos(mn) if mn is not None else '—'}** | "
-                         f"[Ver en Google Maps]({enlace_ruta(casa, coords_trabajo, modo)}) |")
-        bloque = (f"### 🏠 → 💼 De casa {destino}\n"
+            filas.append(f"| {texto} | **{texto_minutos(tiempos[modo])}** | "
+                         f"[Google Maps]({enlace_ruta(casa, coords_trabajo, modo)}) |")
+        bloque = (f"### 🏠 → 💼 Hasta {nombre_trabajo}\n"
                   f"A **{dist / 1000:.1f} km** en línea recta.\n\n" + "\n".join(filas))
         mn_tp = tiempos["transporte"]
         if mn_tp is not None and pd.notna(mn_tp):
-            horas = mn_tp * 2 * DIAS_LABORABLES / 60
-            bloque += (f"\n\n⏳ En transporte público son unas **{horas:.0f} horas al año** "
+            bloque += (f"\n\n⏳ En transporte público, unas **{mn_tp * 2 * DIAS_LABORABLES / 60:.0f} horas al año** "
                        f"(ida y vuelta, {DIAS_LABORABLES} días laborables).")
-        bloque += ("\n\n*Tiempos calculados desde tu barrio a las 8:30 de un martes; "
-                   "Google Maps te da la ruta exacta puerta a puerta.*")
+        bloque += "\n\n*Tiempos desde el barrio, un martes a las 8:30; Google Maps da la ruta puerta a puerta.*"
         partes.append(bloque)
-    texto_casa = "\n\n".join(partes)
+    texto_piso = "\n\n".join(partes)
 
-    # ---- Lugares de interés cercanos
+    # ---- Lo que hay alrededor
     if LUGARES.empty:
-        return ("", texto_casa, "⚠️ Faltan los datos de lugares: ejecuta `python scripts/preparar_lugares.py`.",
-                pd.DataFrame())
+        return "", texto_piso, "⚠️ Faltan los datos de lugares: ejecuta `python scripts/preparar_lugares.py`.", vacio
     tipos = [t for t in TIPOS_LUGAR if t in (tipos or [])]
     if not tipos:
         return (mapa_casa(casa, coords_trabajo, radio, lugares_cerca(lat, lon, radio, ["-"])),
-                texto_casa, "Marca al menos un tipo de lugar.", pd.DataFrame())
+                texto_piso, "Marca al menos un tipo de lugar.", vacio)
     d = lugares_cerca(lat, lon, radio, tipos)
 
     min_radio = radio * FACTOR_RODEO / VELOCIDAD_A_PIE
-    lineas = [f"### 🧭 Lo que tienes a menos de {radio:,} m (~{min_radio:.0f} min andando)".replace(",", ".")]
+    lineas = [f"### 🧭 A menos de {radio:,} m (~{min_radio:.0f} min andando)".replace(",", ".")]
     for tipo in tipos:
         sub = d[d["tipo"] == tipo]
         if sub.empty:
@@ -529,12 +866,10 @@ def mi_casa(direccion_casa, zona, direccion_trabajo, radio, tipos):
             continue
         con_nombre = sub[sub["nombre"] != "Sin nombre"]
         p = (con_nombre if not con_nombre.empty else sub).iloc[0]
-        lineas.append(
-            f"- **{tipo}: {len(sub)}** · el más cercano, *{p['nombre']}*, a {p['min_andando']} min "
-            f"([ruta]({enlace_ruta(casa, (p['lat'], p['lon']))}))"
-        )
-    lineas.append("\n*Distancia andando estimada (línea recta + 30 %). Datos del censo de locales "
-                  "del Ayuntamiento de Madrid y de © OpenStreetMap.*")
+        lineas.append(f"- **{tipo}: {len(sub)}** · el más cercano, *{p['nombre']}*, a {p['min_andando']} min "
+                      f"([ruta]({enlace_ruta(casa, (p['lat'], p['lon']))}))")
+    lineas.append("\n*Andando: línea recta + 30 %. Datos del censo de locales del Ayuntamiento de Madrid "
+                  "y de © OpenStreetMap.*")
 
     tabla = d.groupby("tipo", sort=False).head(MAX_EN_TABLA).copy()
     tabla["orden"] = tabla["tipo"].map({t: i for i, t in enumerate(tipos)})
@@ -546,228 +881,21 @@ def mi_casa(direccion_casa, zona, direccion_trabajo, radio, tipos):
         "Andando": tabla["min_andando"].map(lambda m: f"{m} min"),
         "Cómo llegar": [f"[Ver ruta]({enlace_ruta(casa, (a, b))})" for a, b in zip(tabla["lat"], tabla["lon"])],
     })
-    return mapa_casa(casa, coords_trabajo, radio, d), texto_casa, "\n".join(lineas), tabla
+    return mapa_casa(casa, coords_trabajo, radio, d), texto_piso, "\n".join(lineas), tabla
 
 
-# ================================================================ isócronas
-def isocrona(zona, direccion, modo_texto):
-    coords, nombre_trabajo, aviso, ok = resolver_trabajo(zona, direccion)
-    if not ok:
-        return "", aviso
-
-    modo = MODOS[modo_texto]
+# =====================================================================================
+# 📊 MADRID EN DATOS
+# =====================================================================================
+def mapa_modelo():
     d = B_WGS84.copy()
-    d["minutos"] = d["cod_barrio"].map(minutos_hasta(*coords, modo=modo))
-    d["color"] = d["minutos"].apply(lambda x: color_por_franja(x, FRANJAS, 90))
-    d["minutos_txt"] = d["minutos"].apply(texto_minutos)
-
-    resumen = (
-        f"Desde **{nombre_trabajo}**, {modo_texto.lower()}: "
-        f"**{(d['minutos'] <= 15).sum()}** barrios a menos de 15 min, "
-        f"**{(d['minutos'] <= 30).sum()}** a menos de 30 y "
-        f"**{(d['minutos'] <= 45).sum()}** a menos de 45 (de 131)."
-    )
-    cerca_fiables = d[(d["minutos"] <= 30) & (d["n_viviendas"] >= MIN_VIVIENDAS)]
-    if not cerca_fiables.empty:
-        barato = cerca_fiables.loc[cerca_fiables["eur_m2"].idxmin()]
-        resumen += (
-            f"\n\n💡 El barrio más barato a menos de 30 minutos es "
-            f"**{nombre_visible(barato['barrio'])}**: {barato['eur_m2']:.1f} €/m² "
-            f"y {barato['minutos']:.0f} min."
-        )
-    if modo == "coche":
-        resumen += "\n\n*En coche, sin tráfico: en hora punta los tiempos reales pueden ser bastante mayores.*"
-    if aviso:
-        resumen = f"{aviso}\n\n{resumen}"
-
-    mapa = mapa_coloreado(d, ["barrio", "distrito", "minutos_txt"],
-                          ["Barrio", "Distrito", modo_texto], coords)
-    return leyenda(FRANJAS, "Más de 90 min") + mapa, resumen
-
-
-# ================================================================ pestaña 3: comparador
-def comparar(nombre_a, nombre_b, zona, direccion, m2):
-    coords, _, aviso, ok = resolver_trabajo(zona, direccion)
-    if not ok:
-        return None, pd.DataFrame(), aviso
-
-    tiempos = {}
-    if coords:
-        tiempos = {m: minutos_hasta(*coords, modo=m) for m in ["transporte", "bici", "coche", "andando"]}
-
-    etiquetas = {k: ETIQUETAS[k].capitalize() for k in INDICES}
-    if coords:
-        etiquetas["transporte"] = "Cerca de tu destino"
-    ejes = [etiquetas[k] for k in INDICES]
-
-    fig = go.Figure()
-    tabla = {}
-    colores = ["#f97316", "#7c3aed"]
-    for nombre, color in zip([nombre_a, nombre_b], colores):
-        fila = B[B["barrio"] == NOMBRE_A_BARRIO[nombre]].iloc[0]
-        cod = fila["cod_barrio"]
-        valores = {k: fila[f"idx_{k}"] for k in INDICES}
-        datos = {
-            "€/m² al mes (2024)": f"{fila['eur_m2']:.1f}",
-            f"Alquiler estimado ({m2} m²)": f"{fila['eur_m2'] * m2:.0f} €",
-            f"Subida {ANO_BASE}–{ANO_ULTIMO}": f"{fila[COL_SUBIDA]:+.0%}" if pd.notna(fila[COL_SUBIDA]) else "—",
-            "Tren más cercano": f"{fila['dist_tren_m']:.0f} m",
-        }
-        if coords:
-            mn = tiempos["transporte"].get(cod)
-            if pd.isna(mn):
-                valores["transporte"] = 0
-                datos["🚇 Transporte público"] = "más de 90 min"
-                datos["Horas al año en transporte"] = "—"
-            else:
-                valores["transporte"] = float(idx_transporte_trabajo(pd.Series([mn])).iloc[0])
-                datos["🚇 Transporte público"] = texto_minutos(mn)
-                datos["Horas al año en transporte"] = f"{mn * 2 * DIAS_LABORABLES / 60:.0f}"
-            datos["🚲 Bici"] = texto_minutos(tiempos["bici"].get(cod))
-            datos["🚗 Coche (sin tráfico)"] = texto_minutos(tiempos["coche"].get(cod))
-            datos["🚶 Andando"] = texto_minutos(tiempos["andando"].get(cod))
-            datos["Cómo llegar"] = f"[Ver ruta en Google Maps]({enlace_google_maps(cod, coords)})"
-
-        r = [valores[k] * 100 for k in INDICES]
-        fig.add_trace(go.Scatterpolar(
-            r=r + [r[0]], theta=ejes + [ejes[0]], fill="toself", name=nombre,
-            line={"color": color, "width": 3}, opacity=0.65,
-        ))
-        tabla[nombre] = datos
-
-    fig.update_layout(
-        polar={"radialaxis": {"visible": True, "range": [0, 100]}},
-        showlegend=True, height=520, margin={"l": 60, "r": 60, "t": 40, "b": 40},
-        legend={"orientation": "h", "y": -0.1}, font={"family": "Poppins, sans-serif"},
-    )
-    df = pd.DataFrame(tabla).reset_index().rename(columns={"index": ""})
-    return fig, df, aviso
-
-
-# ================================================================ pestaña 4: economía
-def calcular_asequibilidad(sueldo, porcentaje, m2, usar_2026):
-    if not sueldo or sueldo <= 0:
-        return "", "Escribe tu sueldo neto mensual."
-
-    tope = sueldo * porcentaje / 100
-    d = asequibilidad(sueldo, m2, usar_2026)
-    caben = d[d["esfuerzo"] <= porcentaje]
-
-    texto = (
-        f"Con **{sueldo:,.0f} € netos al mes** y dedicando como mucho el **{porcentaje} %** al alquiler, "
-        f"tu tope es de **{tope:,.0f} €/mes**. Para {m2} m², te caben **{len(caben)} de {len(d)} barrios**."
-    ).replace(",", ".")
-    if not caben.empty:
-        mejores = ", ".join(f"{r['nombre']} ({r['alquiler']:.0f} €)" for _, r in caben.head(3).iterrows())
-        texto += f"\n\n✅ Los más asequibles: {mejores}."
-    caros = d.nlargest(3, "esfuerzo")
-    texto += "\n\n⚠️ Los que más te costarían: " + ", ".join(
-        f"{r['nombre']} (**{r['esfuerzo']:.0f} %** del sueldo)" for _, r in caros.iterrows()
-    ) + "."
-    texto += "\n\n*Lo habitual es recomendar no dedicar más de un 30–35 % del sueldo neto al alquiler.*"
-
-    mapa_d = B_WGS84.merge(d[["cod_barrio", "alquiler", "esfuerzo"]], on="cod_barrio", how="left")
-    mapa_d["color"] = mapa_d["esfuerzo"].apply(lambda x: color_por_franja(x, FRANJAS_ESFUERZO, 1000))
-    mapa_d["alquiler_txt"] = mapa_d["alquiler"].apply(lambda x: "sin datos fiables" if pd.isna(x) else f"{x:.0f} €/mes")
-    mapa_d["esfuerzo_txt"] = mapa_d["esfuerzo"].apply(lambda x: "—" if pd.isna(x) else f"{x:.0f} % del sueldo")
-    mapa = mapa_coloreado(
-        mapa_d, ["barrio", "alquiler_txt", "esfuerzo_txt"], ["Barrio", "Alquiler", "Esfuerzo"]
-    )
-    return leyenda(FRANJAS_ESFUERZO, "Sin datos fiables") + mapa, texto
-
-
-def comprobar_precio(nombre, m2, precio, usar_2026):
-    if not m2 or not precio or m2 <= 0 or precio <= 0:
-        return "Escribe los metros y el precio del anuncio."
-
-    barrio = NOMBRE_A_BARRIO[nombre]
-    r = rango_precio(BARRIO_A_COD[barrio], m2, usar_2026)
-    if pd.isna(r["p25"]) or pd.isna(r["p75"]):
-        return f"No tenemos suficientes datos de precios para **{nombre}**."
-
-    if precio < r["p25"]:
-        veredicto = "🟢 **Barato para la zona**: más barato que el 75 % de los contratos del barrio."
-    elif precio <= r["mediana"]:
-        veredicto = "🟢 **Precio normal, tirando a barato**: por debajo de la mediana del barrio."
-    elif precio <= r["p75"]:
-        veredicto = "🟡 **Precio normal, tirando a caro**: por encima de la mediana, pero dentro de lo habitual."
-    elif precio <= r["p75"] * 1.15:
-        veredicto = "🟠 **Caro**: más caro que el 75 % de los contratos del barrio."
-    else:
-        veredicto = "🔴 **Muy caro**: bastante por encima de lo que se paga en el barrio."
-
-    referencia = "estimados para 2026" if usar_2026 else f"de los contratos de {ANO_ULTIMO}"
-    dif = precio / r["mediana"] - 1
-    texto = (
-        f"### {veredicto}\n\n"
-        f"En **{nombre}**, para un piso entero de {m2:.0f} m² (precios {referencia}):\n"
-        f"- La mitad de los contratos están entre **{r['p25']:.0f} € y {r['p75']:.0f} €/mes**.\n"
-        f"- El precio típico (mediana) es de **{r['mediana']:.0f} €/mes**.\n"
-        f"- Tu anuncio: **{precio:.0f} €/mes** ({precio / m2:.1f} €/m²), un **{dif:+.0%}** respecto a la mediana."
-    )
-    if not r["fiable"]:
-        texto += "\n\n⚠️ *Este barrio tiene pocos contratos registrados: tómalo con cautela.*"
-    texto += (
-        "\n\n*Es una referencia: el precio también depende del estado, la planta, si está amueblado, "
-        "si tiene terraza o ascensor... Los datos son de contratos declarados, no de anuncios.*"
-    )
-    return texto
-
-
-FRANJAS_MODELO = [   # diferencia entre el precio real y el que "debería" tener (%)
-    (-10, "Más de un 10 % más barato", "#1a9850"),
-    (-3, "Entre un 3 y un 10 % más barato", "#91cf60"),
-    (3, "Lo esperado (±3 %)", "#ffffbf"),
-    (10, "Entre un 3 y un 10 % más caro", "#fc8d59"),
-    (1000, "Más de un 10 % más caro", "#d73027"),
-]
-
-
-def _modelo_fiable(d):
-    return d["diferencia_pct"].notna() & (d["n_viviendas"] >= MIN_VIVIENDAS) & (d["n_secciones"] >= 3)
-
-
-def precio_justo(nombre):
-    """¿Es caro o barato el barrio para lo que ofrece? (modelo LightGBM + SHAP)."""
-    d = B_WGS84.copy()
-    fiable = _modelo_fiable(d)
-    d["dif"] = (d["diferencia_pct"] * 100).where(fiable)
+    d["dif"] = (d["diferencia_pct"] * 100).where(_modelo_fiable(d))
     d["color"] = d["dif"].apply(lambda x: color_por_franja(x, FRANJAS_MODELO, 1000))
     d["real_txt"] = d["eur_m2"].map(lambda x: f"{x:.1f} €/m²")
     d["modelo_txt"] = d["eur_m2_modelo"].map(lambda x: "—" if pd.isna(x) else f"{x:.1f} €/m²")
     d["dif_txt"] = d["dif"].map(lambda x: "sin datos fiables" if pd.isna(x) else f"{x:+.0f} %")
-    mapa = mapa_coloreado(
-        d, ["barrio", "real_txt", "modelo_txt", "dif_txt"],
-        ["Barrio", "Precio real", "Según lo que ofrece", "Diferencia"],
-    )
-
-    fila = B[B["barrio"] == NOMBRE_A_BARRIO[nombre]].iloc[0]
-    if not _modelo_fiable(B[B["barrio"] == fila["barrio"]]).iloc[0]:
-        texto = f"No hay datos suficientes de **{nombre}** para comparar su precio con el del modelo."
-    else:
-        dif = fila["diferencia_pct"]
-        if dif <= -0.03:
-            veredicto = f"🟢 **Un {abs(dif):.0%} más barato** de lo que cabría esperar por lo que ofrece."
-            lectura = ("Puede ser una buena oportunidad... o tener algo que el modelo no ve "
-                       "(viviendas más antiguas, menos renta, ruido). Merece la pena visitarlo.")
-        elif dif >= 0.03:
-            veredicto = f"🔴 **Un {dif:.0%} más caro** de lo que cabría esperar por lo que ofrece."
-            lectura = ("Aquí se paga un extra por cosas que el modelo no mide: el tipo de vivienda "
-                       "(chalets, urbanizaciones), la tranquilidad o el prestigio de la zona.")
-        else:
-            veredicto = "🟡 **Cuesta lo esperado** para lo que ofrece."
-            lectura = "Su precio encaja con su transporte, servicios y ocio."
-        texto = (
-            f"### {nombre}\n{veredicto}\n\n"
-            f"- Precio real: **{fila['eur_m2']:.1f} €/m²**\n"
-            f"- Lo que \"debería\" costar por lo que ofrece: **{fila['eur_m2_modelo']:.1f} €/m²**\n"
-            f"- Lo que más pesa en su precio: {fila['motivos_precio']}\n\n{lectura}"
-        )
-    texto += (
-        "\n\n*Modelo LightGBM entrenado con 2.345 secciones censales (transporte real, servicios, ocio, "
-        "tamaño de los pisos...). Validado prediciendo cada distrito sin haberlo visto: error medio "
-        "del 9,8 % (R² = 0,70). Las razones salen de SHAP.*"
-    )
+    mapa = mapa_coloreado(d, ["barrio", "real_txt", "modelo_txt", "dif_txt"],
+                          ["Barrio", "Precio real", "Según lo que ofrece", "Diferencia"])
 
     fiables = B[_modelo_fiable(B)].assign(
         Barrio=lambda x: x["barrio"].map(nombre_visible),
@@ -779,53 +907,83 @@ def precio_justo(nombre):
         },
     )
     cols = ["Barrio", "Distrito", "€/m² real", "€/m² por lo que ofrece", "Diferencia"]
-    baratos = fiables.nsmallest(10, "diferencia_pct")[cols]
-    caros = fiables.nlargest(10, "diferencia_pct")[cols]
-    return leyenda(FRANJAS_MODELO, "Sin datos fiables") + mapa, texto, baratos, caros
+    return (leyenda(FRANJAS_MODELO, "Sin datos fiables") + mapa,
+            fiables.nsmallest(10, "diferencia_pct")[cols], fiables.nlargest(10, "diferencia_pct")[cols])
+
+
+def mapa_tipos():
+    d = B_WGS84.copy()
+    d["color"] = d["nombre_tipo"].map(lambda t: TIPOS_BARRIO.get(t, (COLOR_GRIS, ""))[0])
+    d["tipo_txt"] = d["nombre_tipo"].fillna("—")
+    d["precio_txt"] = d["eur_m2"].map(lambda x: f"{x:.1f} €/m²")
+    mapa = mapa_coloreado(d, ["barrio", "tipo_txt", "precio_txt"], ["Barrio", "Tipo", "Precio"])
+    franjas = [(0, t, c) for t, (c, _) in TIPOS_BARRIO.items()]
+    filas = []
+    for t, (_, desc) in TIPOS_BARRIO.items():
+        sub = B[B["nombre_tipo"] == t]
+        if sub.empty:
+            continue
+        ejemplos = ", ".join(sub.nlargest(4, "n_viviendas")["barrio"].map(nombre_visible))
+        filas.append(f"**{t}** · {len(sub)} barrios · {sub['eur_m2'].median():.1f} €/m² de mediana  \n"
+                     f"{desc}  \n*Por ejemplo: {ejemplos}.*")
+    texto = "\n\n".join(filas) + (
+        "\n\n*Agrupados con K-Means según lo que ofrece cada barrio (transporte, ocio, cultura, salud, "
+        "familia, deporte, tranquilidad y comercio), sin usar el precio. Aun así, los tipos salen ordenados "
+        "por precio: buena señal de que tienen sentido. Ojo: los barrios de Madrid no forman grupos cerrados, "
+        "sino un continuo, así que muchos están a medio camino entre dos tipos.*"
+    )
+    return leyenda(franjas, "Sin datos") + mapa, texto
+
+
+def calcular_asequibilidad(sueldo, porcentaje, para_quien, habitaciones, m2, usar_2026):
+    if not sueldo or sueldo <= 0:
+        return "", "👤 Escribe tu **sueldo neto mensual** arriba, en *Tus datos*."
+    dividir = dividir_entre(para_quien, habitaciones)
+    tope = sueldo * porcentaje / 100
+    d = asequibilidad(sueldo, m2, usar_2026)
+    d["alquiler"] = (d["alquiler"] / dividir).round(0)
+    d["esfuerzo"] = (d["alquiler"] / sueldo * 100).round(0)
+    d = d.sort_values("esfuerzo")
+    caben = d[d["esfuerzo"] <= porcentaje]
+
+    que = f"una habitación (piso de {m2} m² ÷ {dividir})" if dividir > 1 else f"un piso de {m2} m²"
+    texto = (
+        f"Con **{euros(sueldo)} netos al mes** y como mucho el **{porcentaje} %** para el alquiler, "
+        f"tu tope es **{euros(tope)}/mes**. Para {que}, te caben **{len(caben)} de {len(d)} barrios**."
+    )
+    if not caben.empty:
+        texto += "\n\n✅ Los más asequibles: " + ", ".join(
+            f"{r['nombre']} ({euros(r['alquiler'])})" for _, r in caben.head(3).iterrows()) + "."
+    texto += "\n\n⚠️ Los que más te costarían: " + ", ".join(
+        f"{r['nombre']} (**{r['esfuerzo']:.0f} %**)" for _, r in d.nlargest(3, "esfuerzo").iterrows()) + "."
+    texto += "\n\n*Lo habitual es no dedicar más de un 30–35 % del sueldo neto al alquiler.*"
+
+    mapa_d = B_WGS84.merge(d[["cod_barrio", "alquiler", "esfuerzo"]], on="cod_barrio", how="left")
+    mapa_d["color"] = mapa_d["esfuerzo"].apply(lambda x: color_por_franja(x, FRANJAS_ESFUERZO, 1000))
+    mapa_d["alquiler_txt"] = mapa_d["alquiler"].apply(lambda x: "sin datos fiables" if pd.isna(x) else f"{x:.0f} €/mes")
+    mapa_d["esfuerzo_txt"] = mapa_d["esfuerzo"].apply(lambda x: "—" if pd.isna(x) else f"{x:.0f} % del sueldo")
+    mapa = mapa_coloreado(mapa_d, ["barrio", "alquiler_txt", "esfuerzo_txt"], ["Barrio", "Alquiler", "Esfuerzo"])
+    return leyenda(FRANJAS_ESFUERZO, "Sin datos fiables") + mapa, texto
 
 
 def ver_evolucion(nombres):
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=SERIE_MADRID.index, y=SERIE_MADRID.values, name="Madrid (media)",
-        line={"color": "#0f172a", "width": 4},
-    ))
+    nombres = nombres or []
     lineas = []
-    for nombre in nombres or []:
-        barrio = NOMBRE_A_BARRIO[nombre]
-        fila = B[B["barrio"] == barrio].iloc[0]
-        serie = EVOLUCION[EVOLUCION["cod_barrio"] == fila["cod_barrio"]].sort_values("ano")
-        fig.add_trace(go.Scatter(x=serie["ano"], y=serie["eur_m2"], mode="lines+markers", name=nombre, line={"width": 3}))
-        # Estimación 2026, en línea de puntos
-        if pd.notna(fila["eur_m2_estimado_2026"]) and not serie.empty:
-            fig.add_trace(go.Scatter(
-                x=[serie["ano"].iloc[-1], 2026],
-                y=[serie["eur_m2"].iloc[-1], fila["eur_m2_estimado_2026"]],
-                mode="lines", line={"dash": "dot"}, name=f"{nombre} (estimación)", showlegend=False,
-            ))
+    for nombre in nombres:
+        fila = fila_barrio(nombre)
         if pd.notna(fila[COL_SUBIDA]):
-            linea = (
-                f"- **{nombre}**: {fila['eur_m2']:.1f} €/m² en {ANO_ULTIMO}, "
-                f"**{fila[COL_SUBIDA]:+.0%}** en {ANO_ULTIMO - ANO_BASE} años "
-                f"({fila['subida_anual']:+.1%} al año). Estimación 2026: ~{fila['eur_m2_estimado_2026']:.1f} €/m²."
-            )
+            linea = (f"- **{nombre}**: {fila['eur_m2']:.1f} €/m² en {ANO_ULTIMO}, **{fila[COL_SUBIDA]:+.0%}** "
+                     f"en {ANO_ULTIMO - ANO_BASE} años ({fila['subida_anual']:+.1%} al año). "
+                     f"Estimación 2026: ~{fila['eur_m2_estimado_2026']:.1f} €/m².")
             if fila["n_viviendas"] < MIN_VIVIENDAS:
                 linea += " ⚠️ *Pocos contratos: dato poco fiable.*"
             lineas.append(linea)
 
-    fig.update_layout(
-        yaxis_title="€/m² al mes (mediana, pisos)", height=450,
-        legend={"orientation": "h", "y": -0.2}, margin={"l": 40, "r": 20, "t": 30, "b": 40},
-        font={"family": "Poppins, sans-serif"},
-    )
-
     madrid_sub = SERIE_MADRID.loc[ANO_ULTIMO] / SERIE_MADRID.loc[ANO_BASE] - 1
-    texto = f"📈 En toda Madrid, el alquiler ha subido un **{madrid_sub:+.0%}** entre {ANO_BASE} y {ANO_ULTIMO}.\n\n"
-    texto += "\n".join(lineas)
-    texto += (
-        "\n\n*La estimación de 2026 (línea de puntos) prolonga la subida media de los últimos 5 años: "
-        "es una extrapolación, no un dato real.*"
-    )
+    texto = (f"📈 En toda Madrid, el alquiler ha subido un **{madrid_sub:+.0%}** entre {ANO_BASE} y {ANO_ULTIMO}.\n\n"
+             + "\n".join(lineas)
+             + "\n\n*La estimación de 2026 (línea de puntos) prolonga la subida media de los últimos 5 años: "
+               "es una extrapolación, no un dato real.*")
 
     fiables = B[B["n_viviendas"] >= MIN_VIVIENDAS].dropna(subset=[COL_SUBIDA])
     ranking = (
@@ -839,10 +997,59 @@ def ver_evolucion(nombres):
             },
         )[["Barrio", "Distrito", f"Subida {ANO_BASE}–{ANO_ULTIMO}", f"€/m² {ANO_ULTIMO}"]]
     )
-    return fig, texto, ranking
+    return grafico_evolucion(nombres), texto, ranking
 
 
-# ================================================================ interfaz
+# =====================================================================================
+# ℹ️ CÓMO FUNCIONA
+# =====================================================================================
+COMO_FUNCIONA = f"""
+## ℹ️ Cómo funciona
+
+Un proyecto de ciencia de datos de principio a fin, hecho solo con **datos abiertos**.
+
+### 🗂️ Datos
+- **Precios de alquiler:** Sistema Estatal de Referencia del Precio del Alquiler de Vivienda (SERPAVI, Ministerio de Vivienda),
+  contratos declarados a Hacienda, por sección censal ({ANO_BASE}–{ANO_ULTIMO}). Son contratos reales, no anuncios.
+- **Lugares (45.000):** censo de locales y terrazas del Ayuntamiento de Madrid (datos.madrid.es, CC BY 4.0)
+  combinado con © OpenStreetMap (ODbL). El censo aporta, por ejemplo, 6 veces más discotecas y bares de copas que OpenStreetMap.
+- **Transporte:** horarios GTFS de Metro, Metro Ligero, Cercanías (CRTM / Renfe) y autobuses EMT.
+- **Direcciones:** Nominatim (© OpenStreetMap).
+
+### 🚇 Tiempos de viaje
+**842.456 trayectos** calculados con r5py (el motor de rutas R5 de Conveyal) desde cada barrio a una rejilla de 500 m de toda la ciudad:
+transporte público un martes a las 8:30 (con transbordos y esperas reales), bici, coche sin tráfico y andando.
+
+### 🎯 Recomendador
+Cada barrio tiene índices de 0 a 1 (por percentiles) de transporte, ocio, cultura, salud, familia, deporte, tranquilidad y comercio.
+La puntuación pondera esos índices según lo que te importa, y filtra por presupuesto y tiempo máximo.
+El **coste real** suma al alquiler las horas al año que pasarías en el transporte, valoradas al precio que elijas.
+
+### 🤖 Modelo de precio (LightGBM + SHAP)
+- Predice el €/m² de **2.345 secciones censales** con 37 variables: tiempo al centro en transporte público, accesibilidad,
+  lugares a menos de 500 m, distancias al metro y a parques, tamaño medio de los pisos...
+- **Validación espacial:** se entrena con 20 distritos y se predice el que falta. Error medio de **1,34 €/m² (9,8 %)**,
+  **R² = 0,70**. Con una validación al azar habría salido R² = 0,87: demasiado optimista, porque las secciones vecinas se parecen.
+- **SHAP** explica qué sube y qué baja el precio. Lo que más pesa es el **tiempo al centro en transporte público**:
+  cuatro veces más que la distancia en línea recta.
+- "Más barato de lo que debería" significa que cuesta menos de lo que su transporte y servicios harían esperar.
+  El modelo no conoce la renta, el tipo de vivienda ni el estado de los edificios.
+
+### ⚠️ Limitaciones
+- Precios de contratos de {ANO_ULTIMO}; la estimación de 2026 es una extrapolación de la tendencia.
+- Los tiempos se calculan desde el barrio, no desde cada portal. Solo Madrid capital.
+- El precio por habitación es orientativo (piso entero ÷ habitaciones).
+- OpenStreetMap y el censo pueden tener algún local desactualizado.
+
+---
+Hecho por **Pablo Zueco** · Código en [GitHub](https://github.com/pzueco/donde-vivir-madrid) ·
+Python, GeoPandas, r5py, LightGBM, SHAP, Folium, Plotly y Gradio.
+"""
+
+
+# =====================================================================================
+# INTERFAZ
+# =====================================================================================
 # A partir de Gradio 6, el tema y el CSS se pasan a launch() en vez de a Blocks()
 GRADIO_6 = int(gr.__version__.split(".")[0]) >= 6
 ESTILO = {"theme": TEMA, "css": CSS}
@@ -850,26 +1057,26 @@ ESTILO = {"theme": TEMA, "css": CSS}
 with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)) as demo:
     gr.HTML(PORTADA)
 
-    gr.HTML('<div class="titulo-seccion">¿Para quién buscas?</div>')
-    para_quien = gr.Radio(list(PARA_QUIEN), value="🙋  Para mí", show_label=False, elem_id="para-quien")
+    # ------------------------------------------------------------------ 👤 Tus datos
+    with gr.Column(elem_classes="tarjeta", elem_id="tus-datos"):
+        gr.HTML('<div class="titulo-seccion">👤 Tus datos · ¿para quién buscas?</div>')
+        para_quien = gr.Radio(list(PARA_QUIEN), value="🙋  Para mí", show_label=False, elem_id="para-quien")
+        with gr.Row():
+            habitaciones = gr.Radio(["Estudio", "1"], value="1", label="Habitaciones")
+            m2 = gr.Slider(25, 150, value=50, step=5, label="Metros cuadrados del piso")
+            presupuesto = gr.Slider(300, 3000, value=1000, step=25, label="Presupuesto para el piso (€/mes)")
+        with gr.Row():
+            trabajo = gr.Dropdown(list(ZONAS_TRABAJO), value="Nuevos Ministerios / AZCA",
+                                  label="¿Dónde trabajas o estudias?")
+            direccion = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
+            sueldo = gr.Number(value=1600, label="Sueldo neto mensual (€) · opcional")
+        usar_2026 = gr.Checkbox(value=False, label=TEXTO_2026)
 
     with gr.Tabs(elem_id="pestanas"):
-        # ------------------------------------------------ Recomendador
-        with gr.Tab("🏠 Encuentra tu barrio"):
+        # ------------------------------------------------------------------ 🔍 Encuentra tu barrio
+        with gr.Tab("🔍 Encuentra tu barrio") as tab_encontrar:
             with gr.Row(equal_height=False):
                 with gr.Column(scale=1, elem_classes="tarjeta"):
-                    gr.Markdown("### 💶 Tu piso")
-                    habitaciones = gr.Radio(["Estudio", "1"], value="1", label="Habitaciones")
-                    m2 = gr.Slider(25, 150, value=50, step=5, label="Metros cuadrados del piso (ajústalo si quieres)")
-                    presupuesto = gr.Slider(300, 3000, value=1000, step=25, label="Presupuesto para el piso (€/mes)")
-                    usar_2026 = gr.Checkbox(value=False, label=TEXTO_2026)
-
-                    gr.Markdown("### 📍 ¿A dónde vas cada día?")
-                    trabajo = gr.Dropdown(list(ZONAS_TRABAJO), value="Nuevos Ministerios / AZCA",
-                                          label="Trabajo o centro de estudios")
-                    direccion = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
-                    max_minutos = gr.Slider(15, 90, value=45, step=5, label="Tiempo máximo en transporte público (min)")
-
                     gr.Markdown("### ❤️ Lo que te importa")
                     perfil = gr.Dropdown(list(PERFILES), value="joven", label="Perfil")
                     with gr.Accordion("Ajustar a mano (0 = nada, 3 = mucho)", open=False):
@@ -878,176 +1085,152 @@ with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)
                                       label=ETIQUETAS[k].capitalize())
                             for k in INDICES
                         ]
-                    with gr.Accordion("⏳ Coste real: ¿cuánto vale tu tiempo?", open=False):
+                    max_minutos = gr.Slider(15, 90, value=45, step=5, label="Tiempo máximo hasta el trabajo (min)")
+                    with gr.Accordion("⏳ ¿Cuánto vale tu tiempo?", open=False):
                         valor_hora = gr.Slider(0, 30, value=10, step=1, label="Valor de una hora de transporte (€)")
                     boton = gr.Button("🔍 Buscar mi barrio", variant="primary", elem_classes="boton-principal")
                 with gr.Column(scale=2):
+                    vista = gr.Radio([VISTA_RECOMENDADOS, VISTA_TIEMPOS], value=VISTA_RECOMENDADOS, show_label=False)
+                    modo = gr.Radio(list(MODOS), value="🚇 Transporte público", label="¿Cómo te mueves?", visible=False)
                     mapa = gr.HTML()
                     resumen = gr.Markdown(elem_classes="resumen")
             tabla = gr.Dataframe(interactive=False, datatype="markdown")
 
-        # ------------------------------------------------ Isócronas
-        with gr.Tab("📍 Tu casa y alrededores"):
-            with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("### 🏡 Escribe dónde vives (o el piso que estás mirando) y descubre qué tienes cerca")
-                with gr.Row():
-                    direccion_casa = gr.Textbox(label="Dirección de tu casa", value="Calle de Fuencarral 100",
-                                                placeholder="Ej.: Calle de Bravo Murillo 150", scale=2)
-                    radio_casa = gr.Slider(300, 2000, value=1000, step=100, scale=1,
-                                           label="Distancia máxima (metros)")
-                with gr.Row():
-                    trabajo_casa = gr.Dropdown(list(ZONAS_TRABAJO), value="Nuevos Ministerios / AZCA",
-                                               label="Trabajo o centro de estudios")
-                    direccion_trabajo_casa = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
-                tipos_casa = gr.CheckboxGroup(list(TIPOS_LUGAR), value=TIPOS_POR_DEFECTO,
-                                              label="¿Qué te interesa tener cerca?")
-                boton_casa = gr.Button("🔎 Ver qué tengo cerca", variant="primary", elem_classes="boton-principal")
+        # ------------------------------------------------------------------ 🏘️ Ficha de barrio
+        with gr.Tab("🏘️ Ficha de barrio") as tab_ficha:
+            with gr.Row(elem_classes="tarjeta"):
+                barrio_ficha = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Universidad (Malasaña)", label="Barrio", scale=2)
+                otro_ficha = gr.Dropdown([NINGUNO] + list(NOMBRE_A_BARRIO), value=NINGUNO,
+                                         label="Comparar con… (opcional)", scale=2)
+                boton_ficha = gr.Button("Ver ficha", variant="primary", elem_classes="boton-principal", scale=1)
             with gr.Row(equal_height=False):
                 with gr.Column(scale=1):
-                    texto_casa = gr.Markdown(elem_classes="resumen")
-                    resumen_casa = gr.Markdown(elem_classes="resumen")
-                with gr.Column(scale=2):
-                    mapa_casa_html = gr.HTML()
-            tabla_casa = gr.Dataframe(interactive=False, datatype="markdown")
-
-            gr.HTML('<div class="titulo-seccion">🗺️ ¿Desde qué barrios llego rápido?</div>')
-            with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("### Elige a dónde vas cada día y cómo te mueves, y mira cuánto tardas desde cada barrio.")
-                with gr.Row():
-                    trabajo_iso = gr.Dropdown(ZONAS_CON_DIRECCION, value="Nuevos Ministerios / AZCA",
-                                              label="Trabajo o centro de estudios")
-                    direccion_iso = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
-                modo_iso = gr.Radio(list(MODOS), value="🚇 Transporte público", label="¿Cómo te mueves?")
-                boton_iso = gr.Button("🗺️ Ver mapa", variant="primary", elem_classes="boton-principal")
-            resumen_iso = gr.Markdown(elem_classes="resumen")
-            mapa_iso = gr.HTML()
-
-        # ------------------------------------------------ Comparador
-        with gr.Tab("⚖️ Comparar barrios"):
-            with gr.Column(elem_classes="tarjeta"):
-                with gr.Row():
-                    barrio_a = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Universidad (Malasaña)", label="Barrio A")
-                    barrio_b = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Vista Alegre", label="Barrio B")
-                with gr.Row():
-                    trabajo_cmp = gr.Dropdown(list(ZONAS_TRABAJO), value="Nuevos Ministerios / AZCA",
-                                              label="Trabajo o centro de estudios")
-                    direccion_cmp = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
-                    m2_cmp = gr.Slider(25, 150, value=60, step=5, label="Metros cuadrados")
-                boton_cmp = gr.Button("⚖️ Comparar", variant="primary", elem_classes="boton-principal")
-            aviso_cmp = gr.Markdown()
+                    ficha_a = gr.Markdown(elem_classes="resumen")
+                ficha_b = gr.Markdown(elem_classes="resumen", visible=False)
+                with gr.Column(scale=1):
+                    mapa_f = gr.HTML()
             with gr.Row():
-                radar = gr.Plot()
-                tabla_cmp = gr.Dataframe(interactive=False, datatype="markdown")
+                radar_f = gr.Plot()
+                evolucion_f = gr.Plot()
 
-        # ------------------------------------------------ Economía
-        with gr.Tab("💶 Economía"):
+        # ------------------------------------------------------------------ 🏡 Un piso concreto
+        with gr.Tab("🏡 Un piso concreto") as tab_piso:
             with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("## 💰 ¿Cuánto puedo pagar?")
+                gr.Markdown("### ¿Has visto un piso? Comprueba si el precio es normal y qué tiene alrededor",
+                            elem_classes="intro")
                 with gr.Row():
-                    sueldo = gr.Number(value=1600, label="Sueldo neto mensual (€)")
-                    porcentaje = gr.Slider(20, 50, value=30, step=1, label="% máximo del sueldo para el alquiler")
-                    m2_eco = gr.Slider(25, 150, value=50, step=5, label="Metros cuadrados")
-                    usar_2026_eco = gr.Checkbox(value=True, label="Precios estimados 2026")
-                boton_aseq = gr.Button("Calcular", variant="primary", elem_classes="boton-principal")
-            resumen_aseq = gr.Markdown(elem_classes="resumen")
-            mapa_aseq = gr.HTML()
-
-            with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("## 🔎 ¿Te están cobrando de más?")
-                gr.Markdown("Has visto un piso anunciado: compara su precio con lo que se paga de verdad en el barrio.")
+                    direccion_piso = gr.Textbox(label="Dirección del piso", value="Calle de Fuencarral 100",
+                                                placeholder="Ej.: Calle de Bravo Murillo 150", scale=3)
+                    precio_piso = gr.Number(value=1200, label="Precio del anuncio (€/mes) · opcional", scale=1)
+                    m2_piso = gr.Number(value=60, label="Metros cuadrados", scale=1)
                 with gr.Row():
-                    barrio_chk = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Embajadores (Lavapiés)", label="Barrio del piso")
-                    m2_chk = gr.Number(value=60, label="Metros cuadrados")
-                    precio_chk = gr.Number(value=1100, label="Precio del anuncio (€/mes)")
-                    usar_2026_chk = gr.Checkbox(value=True, label="Comparar con precios estimados 2026")
-                boton_chk = gr.Button("Comprobar", variant="primary", elem_classes="boton-principal")
-            resultado_chk = gr.Markdown(elem_classes="resumen")
-
-            with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("## 🤖 ¿Caro o barato para lo que ofrece?")
-                gr.Markdown("Un modelo de machine learning calcula cuánto *debería* costar cada barrio según "
-                            "su transporte, servicios y ocio, y lo compara con lo que se paga de verdad.")
-                with gr.Row():
-                    barrio_modelo = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Pacífico", label="Barrio")
-                    boton_modelo = gr.Button("Analizar", variant="primary", elem_classes="boton-principal")
+                    radio_piso = gr.Slider(300, 2000, value=1000, step=100, label="¿Hasta qué distancia? (metros)")
+                with gr.Accordion("¿Qué te interesa tener cerca?", open=False):
+                    tipos_piso = gr.CheckboxGroup(list(TIPOS_LUGAR), value=TIPOS_POR_DEFECTO, show_label=False)
+                boton_piso = gr.Button("🔎 Analizar el piso", variant="primary", elem_classes="boton-principal")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=1):
-                    resumen_modelo = gr.Markdown(elem_classes="resumen")
+                    texto_piso = gr.Markdown(elem_classes="resumen")
+                    resumen_piso = gr.Markdown(elem_classes="resumen")
                 with gr.Column(scale=2):
-                    mapa_modelo = gr.HTML()
-            with gr.Row():
-                with gr.Column():
-                    gr.Markdown("### 🟢 Más baratos de lo que deberían")
-                    baratos_modelo = gr.Dataframe(interactive=False)
-                with gr.Column():
-                    gr.Markdown("### 🔴 Más caros de lo que deberían")
-                    caros_modelo = gr.Dataframe(interactive=False)
+                    mapa_piso = gr.HTML()
+            tabla_piso = gr.Dataframe(interactive=False, datatype="markdown")
 
-            with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("## 📈 ¿Cómo ha evolucionado el alquiler?")
-                barrios_evo = gr.Dropdown(
-                    list(NOMBRE_A_BARRIO),
-                    value=["Universidad (Malasaña)", "Embajadores (Lavapiés)", "Vista Alegre"],
-                    multiselect=True, max_choices=5, label="Barrios a comparar (hasta 5)",
-                )
-                boton_evo = gr.Button("Ver evolución", variant="primary", elem_classes="boton-principal")
-            grafico_evo = gr.Plot()
-            resumen_evo = gr.Markdown(elem_classes="resumen")
-            gr.Markdown(f"### 🔥 Los 10 barrios donde más ha subido el alquiler ({ANO_BASE}–{ANO_ULTIMO})")
-            ranking_evo = gr.Dataframe(interactive=False)
+        # ------------------------------------------------------------------ 📊 Madrid en datos
+        with gr.Tab("📊 Madrid en datos") as tab_datos:
+            with gr.Tabs():
+                with gr.Tab("🤖 ¿Caro o barato para lo que ofrece?") as tab_modelo:
+                    gr.Markdown(
+                        "Un modelo de machine learning (LightGBM) calcula cuánto **debería** costar cada barrio "
+                        "según su transporte, servicios y ocio, y lo compara con lo que se paga de verdad. "
+                        "Validado prediciendo cada distrito sin haberlo visto: error medio del 9,8 %.",
+                        elem_classes="intro",
+                    )
+                    mapa_modelo_html = gr.HTML()
+                    with gr.Row():
+                        with gr.Column():
+                            gr.Markdown("### 🟢 Más baratos de lo que deberían")
+                            baratos_modelo = gr.Dataframe(interactive=False)
+                        with gr.Column():
+                            gr.Markdown("### 🔴 Más caros de lo que deberían")
+                            caros_modelo = gr.Dataframe(interactive=False)
+
+                with gr.Tab("🧩 Tipos de barrio") as tab_tipos:
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=1):
+                            texto_tipos = gr.Markdown(elem_classes="resumen")
+                        with gr.Column(scale=2):
+                            mapa_tipos_html = gr.HTML()
+
+                with gr.Tab("💰 ¿Dónde me lo puedo permitir?") as tab_aseq:
+                    gr.Markdown("Usa tu sueldo, los metros y para quién buscas de *Tus datos*.", elem_classes="intro")
+                    with gr.Row():
+                        porcentaje = gr.Slider(20, 50, value=30, step=1, label="% máximo del sueldo para el alquiler", scale=3)
+                        boton_aseq = gr.Button("Calcular", variant="primary", elem_classes="boton-principal", scale=1)
+                    resumen_aseq = gr.Markdown(elem_classes="resumen")
+                    mapa_aseq = gr.HTML()
+
+                with gr.Tab("📈 Evolución del alquiler") as tab_evo:
+                    barrios_evo = gr.Dropdown(
+                        list(NOMBRE_A_BARRIO),
+                        value=["Universidad (Malasaña)", "Embajadores (Lavapiés)", "Vista Alegre"],
+                        multiselect=True, max_choices=5, label="Barrios a comparar (hasta 5)",
+                    )
+                    grafico_evo = gr.Plot()
+                    resumen_evo = gr.Markdown(elem_classes="resumen")
+                    gr.Markdown(f"### 🔥 Los 10 barrios donde más ha subido el alquiler ({ANO_BASE}–{ANO_ULTIMO})")
+                    ranking_evo = gr.Dataframe(interactive=False)
+
+        # ------------------------------------------------------------------ ℹ️ Cómo funciona
+        with gr.Tab("ℹ️ Cómo funciona"):
+            gr.Markdown(COMO_FUNCIONA)
 
     gr.Markdown(
-        "*Precios: mediana de €/m² de contratos de pisos declarados a Hacienda (SERPAVI), no de "
-        "anuncios. El precio por habitación es orientativo (piso entero ÷ habitaciones). La "
-        "estimación 2026 prolonga la subida media de los últimos 5 años de cada barrio. Tiempos "
-        "calculados con r5py: transporte público con los horarios GTFS del CRTM y la EMT (martes, "
-        "salida entre 8:30 y 8:35); bici a velocidad tranquila; coche sin tráfico. Solo hay destinos "
-        "dentro del municipio. Direcciones localizadas con Nominatim (© OpenStreetMap); rutas "
-        "detalladas en Google Maps. Coste real = alquiler + horas de transporte al año (ida y vuelta, "
-        f"{DIAS_LABORABLES} días laborables) valoradas al precio que elijas. Solo se recomiendan "
-        f"barrios con al menos {MIN_VIVIENDAS} viviendas alquiladas registradas.*",
+        "*Datos abiertos: SERPAVI (Ministerio de Vivienda), Ayuntamiento de Madrid, CRTM, EMT y © OpenStreetMap. "
+        "Más detalles en la pestaña ℹ️ Cómo funciona.*",
         elem_classes="pie",
     )
 
-    # ---------------- Eventos
-    entradas = ([para_quien, habitaciones, presupuesto, m2, trabajo, direccion,
-                 max_minutos, valor_hora, usar_2026] + sliders)
-    entradas_iso = [trabajo_iso, direccion_iso, modo_iso]
-    entradas_casa = [direccion_casa, trabajo_casa, direccion_trabajo_casa, radio_casa, tipos_casa]
-    salidas_casa = [mapa_casa_html, texto_casa, resumen_casa, tabla_casa]
-    entradas_cmp = [barrio_a, barrio_b, trabajo_cmp, direccion_cmp, m2_cmp]
-    entradas_aseq = [sueldo, porcentaje, m2_eco, usar_2026_eco]
-    entradas_chk = [barrio_chk, m2_chk, precio_chk, usar_2026_chk]
+    # ================================================================== eventos
+    datos_piso = [para_quien, habitaciones, presupuesto, m2, trabajo, direccion, usar_2026]
 
+    # 👤 Tus datos
     para_quien.change(cambiar_para_quien, para_quien, [habitaciones, presupuesto, perfil] + sliders)
     habitaciones.change(m2_de_habitaciones, habitaciones, m2)
     perfil.change(pesos_de_perfil, perfil, sliders)
 
-    boton.click(buscar, entradas, [mapa, tabla, resumen])
-    direccion.submit(buscar, entradas, [mapa, tabla, resumen])
-    boton_casa.click(mi_casa, entradas_casa, salidas_casa)
-    direccion_casa.submit(mi_casa, entradas_casa, salidas_casa)
-    direccion_trabajo_casa.submit(mi_casa, entradas_casa, salidas_casa)
-    boton_iso.click(isocrona, entradas_iso, [mapa_iso, resumen_iso])
-    direccion_iso.submit(isocrona, entradas_iso, [mapa_iso, resumen_iso])
-    modo_iso.change(isocrona, entradas_iso, [mapa_iso, resumen_iso])
-    boton_cmp.click(comparar, entradas_cmp, [radar, tabla_cmp, aviso_cmp])
-    direccion_cmp.submit(comparar, entradas_cmp, [radar, tabla_cmp, aviso_cmp])
-    boton_aseq.click(calcular_asequibilidad, entradas_aseq, [mapa_aseq, resumen_aseq])
-    boton_chk.click(comprobar_precio, entradas_chk, resultado_chk)
-    boton_evo.click(ver_evolucion, barrios_evo, [grafico_evo, resumen_evo, ranking_evo])
-    salidas_modelo = [mapa_modelo, resumen_modelo, baratos_modelo, caros_modelo]
-    boton_modelo.click(precio_justo, barrio_modelo, salidas_modelo)
-    barrio_modelo.change(precio_justo, barrio_modelo, salidas_modelo)
+    # 🔍 Encuentra tu barrio
+    entradas_encontrar = [vista, modo] + datos_piso + [max_minutos, valor_hora] + sliders
+    salidas_encontrar = [mapa, tabla, resumen]
+    vista.change(cambiar_vista, vista, modo)
+    for disparador in [boton.click, vista.change, modo.change, direccion.submit]:
+        disparador(encontrar, entradas_encontrar, salidas_encontrar)
 
-    demo.load(buscar, entradas, [mapa, tabla, resumen])
-    demo.load(mi_casa, entradas_casa, salidas_casa)
-    demo.load(isocrona, entradas_iso, [mapa_iso, resumen_iso])
-    demo.load(comparar, entradas_cmp, [radar, tabla_cmp, aviso_cmp])
-    demo.load(calcular_asequibilidad, entradas_aseq, [mapa_aseq, resumen_aseq])
-    demo.load(comprobar_precio, entradas_chk, resultado_chk)
-    demo.load(ver_evolucion, barrios_evo, [grafico_evo, resumen_evo, ranking_evo])
-    demo.load(precio_justo, barrio_modelo, salidas_modelo)
+    # 🏘️ Ficha de barrio (solo se calcula al entrar en la pestaña o al pedirla)
+    entradas_ficha = [barrio_ficha, otro_ficha, para_quien, habitaciones, m2, trabajo, direccion, usar_2026, sueldo]
+    salidas_ficha = [ficha_a, ficha_b, mapa_f, radar_f, evolucion_f]
+    for disparador in [tab_ficha.select, boton_ficha.click, barrio_ficha.change, otro_ficha.change]:
+        disparador(ficha, entradas_ficha, salidas_ficha)
+
+    # 🏡 Un piso concreto
+    entradas_piso = [direccion_piso, precio_piso, m2_piso, radio_piso, tipos_piso, trabajo, direccion, usar_2026]
+    salidas_piso = [mapa_piso, texto_piso, resumen_piso, tabla_piso]
+    for disparador in [tab_piso.select, boton_piso.click, direccion_piso.submit]:
+        disparador(piso, entradas_piso, salidas_piso)
+
+    # 📊 Madrid en datos
+    salidas_modelo = [mapa_modelo_html, baratos_modelo, caros_modelo]
+    tab_datos.select(mapa_modelo, None, salidas_modelo)
+    tab_modelo.select(mapa_modelo, None, salidas_modelo)
+    tab_tipos.select(mapa_tipos, None, [mapa_tipos_html, texto_tipos])
+    entradas_aseq = [sueldo, porcentaje, para_quien, habitaciones, m2, usar_2026]
+    for disparador in [tab_aseq.select, boton_aseq.click, porcentaje.release]:
+        disparador(calcular_asequibilidad, entradas_aseq, [mapa_aseq, resumen_aseq])
+    for disparador in [tab_evo.select, barrios_evo.change]:
+        disparador(ver_evolucion, barrios_evo, [grafico_evo, resumen_evo, ranking_evo])
+
+    # Al abrir la app solo se calcula la primera pestaña
+    demo.load(encontrar, entradas_encontrar, salidas_encontrar)
 
 
 if __name__ == "__main__":
