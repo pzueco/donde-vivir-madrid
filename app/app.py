@@ -12,7 +12,7 @@ from recomendador import (
     VELOCIDAD_A_PIE,
     asequibilidad, barrio_de, columna_precio, dentro_de_madrid, enlace_google_maps, enlace_ruta,
     geocodificar, idx_transporte_trabajo, lugares_cerca, minutos_hasta, nombre_visible,
-    rango_precio, recomendar, trayecto,
+    rango_precio, recomendar, trayecto, ANUNCIOS_VAC,
 )
 
 # En Hugging Face (ZeroGPU) hace falta al menos una función marcada con @spaces.GPU.
@@ -220,6 +220,20 @@ CSS = """
     box-shadow: 0 10px 26px rgba(249, 115, 22, 0.3);
 }
 #para-quien input[type="radio"] { display: none !important; }
+#que-buscas .wrap { display: grid !important; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+#que-buscas label {
+    justify-content: center !important; padding: 22px 14px !important;
+    border-radius: 20px !important; border: 2px solid var(--border-color-primary) !important;
+    font-size: 1.2rem !important; font-weight: 800 !important;
+    background: var(--background-fill-secondary) !important; transition: transform 0.2s, box-shadow 0.2s;
+}
+#que-buscas label:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12); }
+#que-buscas label.selected {
+    border-color: #7c3aed !important; color: white !important;
+    background: linear-gradient(135deg, #7c3aed, #db2777) !important;
+    box-shadow: 0 10px 26px rgba(124, 58, 237, 0.35);
+}
+#que-buscas input[type="radio"] { display: none !important; }
 
 /* ---------- Paneles, pestañas y botones ---------- */
 .tarjeta {
@@ -697,13 +711,14 @@ def bloque_trabajo(cod, coords, nombre_trabajo):
     return f"#### 💼 Hasta {nombre_trabajo}\n" + "\n".join(filas)
 
 
-def bloque_cerca(cod):
+def bloque_cerca(cod, tipos=None):
     if LUGARES.empty:
         return ""
+    tipos = tipos or TIPOS_FICHA
     lat, lon = PUNTO_BARRIO[cod]
-    d = lugares_cerca(lat, lon, RADIO_FICHA, TIPOS_FICHA)
+    d = lugares_cerca(lat, lon, RADIO_FICHA, tipos)
     cuenta = d["tipo"].value_counts()
-    partes = [f"{t.split(' ')[0]} **{cuenta.get(t, 0)}** {t.split(' ', 1)[1].lower()}" for t in TIPOS_FICHA]
+    partes = [f"{t.split(' ')[0]} **{cuenta.get(t, 0)}** {t.split(' ', 1)[1].lower()}" for t in tipos]
     return (f"#### 🧭 Qué tiene cerca (a {RADIO_FICHA} m de su centro)\n" + " · ".join(partes))
 
 
@@ -727,6 +742,18 @@ def bloque_calidad(fila):
         "\n*Aire estimado a partir de 23 estaciones (error medio ±3,7 µg/m³); el ruido se aproxima "
         "por la cercanía a grandes vías.*"
     )
+
+
+def bloque_turismo(fila):
+    if pd.isna(fila.get("n_vut")):
+        return ""
+    p = fila["vut_por_100_alquiler"]
+    icono = "🔴" if p >= 10 else "🟠" if p >= 3 else "🟡" if p >= 1 else "🟢"
+    texto = (f"#### 🏨 Pisos turísticos\n{icono} **{fila['n_vut']:.0f}** con licencia · "
+             f"**{p:.1f}** por cada 100 pisos de alquiler residencial")
+    if p >= 10:
+        texto += "\n\n*Uno de los barrios con más presión turística de Madrid.*"
+    return texto
 
 
 def bloque_gemelos(fila):
@@ -758,6 +785,7 @@ def ficha(nombre, otro, para_quien, habitaciones, m2, zona, direccion, usar_2026
             "#### 💶 Precio\n" + bloque_precio(n, m2, dividir, usar_2026, sueldo),
             "#### 🤖 ¿Caro o barato para lo que ofrece?\n" + texto_modelo(fila),
             bloque_calidad(fila),
+            bloque_turismo(fila),
             bloque_gemelos(fila),
         ]
         if coords:
@@ -998,6 +1026,42 @@ def mapa_calidad(capa):
     return leyenda(FRANJAS_CALIDAD, "Sin datos") + mapa, texto
 
 
+FRANJAS_TURISMO = [
+    (0.5, "Menos de 0,5", "#1a9850"), (1, "0,5–1", "#91cf60"), (3, "1–3", "#fee08b"),
+    (10, "3–10", "#fc8d59"), (1000, "Más de 10", "#d73027"),
+]
+
+
+def mapa_turismo():
+    d = B_WGS84.copy()
+    d["color"] = d["vut_por_100_alquiler"].apply(lambda x: color_por_franja(x, FRANJAS_TURISMO, 1000))
+    d["n_txt"] = d["n_vut"].map(lambda x: "—" if pd.isna(x) else f"{x:.0f}")
+    d["p_txt"] = d["vut_por_100_alquiler"].map(lambda x: "—" if pd.isna(x) else f"{x:.1f}")
+    mapa = mapa_coloreado(d, ["barrio", "n_txt", "p_txt"],
+                          ["Barrio", "Pisos turísticos con licencia", "Por cada 100 de alquiler"])
+    total = B["n_vut"].sum()
+    orden = B["n_vut"].sort_values(ascending=False)
+    n_mitad = int((orden.cumsum() / total <= 0.5).sum() + 1)
+    top = B.nlargest(5, "n_vut")
+    fiables = B[B["n_viviendas"] >= MIN_VIVIENDAS].dropna(subset=["vut_por_100_alquiler", COL_SUBIDA])
+    c_precio = fiables["vut_por_100_alquiler"].corr(fiables["eur_m2"], method="spearman")
+    c_subida = fiables["vut_por_100_alquiler"].corr(fiables[COL_SUBIDA], method="spearman")
+    texto = (
+        f"### 🏨 {total:,.0f} pisos turísticos con licencia\n".replace(",", ".")
+        + f"**La mitad está en solo {n_mitad} barrios de 131:** "
+        + ", ".join(f"{nombre_visible(r['barrio'])} ({r['n_vut']:.0f})" for _, r in top.iterrows()) + ".\n\n"
+        f"📊 Relación con el **precio** del alquiler: **{c_precio:+.2f}** · con lo que ha **subido** "
+        f"({ANO_BASE}–{ANO_ULTIMO}): **{c_subida:+.2f}**.\n\n"
+        "Los pisos turísticos se concentran donde el alquiler ya era caro (el centro), pero a nivel de barrio "
+        "**no se ve** que donde hay más hayan subido más los alquileres: lo que más ha subido es el sur, con "
+        "muy pocos. Eso no descarta que influyan: el efecto puede repartirse por toda la ciudad (si el centro "
+        "se llena de turistas, la gente busca piso en otros barrios), y entre medias hubo una pandemia.\n\n"
+        "*Solo cuenta los pisos turísticos **con licencia** del censo de locales del Ayuntamiento de Madrid: "
+        "los anunciados sin licencia no aparecen.*"
+    )
+    return leyenda(FRANJAS_TURISMO, "Sin datos") + mapa, texto
+
+
 def calcular_asequibilidad(sueldo, porcentaje, para_quien, habitaciones, m2, usar_2026):
     if not sueldo or sueldo <= 0:
         return "", "👤 Escribe tu **sueldo neto mensual** arriba, en *Tus datos*."
@@ -1064,6 +1128,208 @@ def ver_evolucion(nombres):
 
 
 # =====================================================================================
+# 🧳 MODO VACACIONAL
+# =====================================================================================
+MODO_LARGA = "🏠  Vivir · alquiler"
+MODO_VAC = "🧳  Unos días · vacacional"
+
+GRUPOS_VAC = {"👤 1-2 personas": "noche_1_2", "👨‍👩‍👦 3-4 personas": "noche_3_4", "👨‍👩‍👧‍👦 5 o más": "noche_5_mas"}
+PERSONAS_GRUPO = {"noche_1_2": (1, 2), "noche_3_4": (3, 4), "noche_5_mas": (5, 100)}
+PLANES_VAC = {"🏛️ Turismo y cultura": "idx_cultura", "🎉 Ocio y noche": "idx_ocio", "🌳 Tranquilidad": "idx_tranquilidad"}
+MOTIVO_PLAN = {"idx_cultura": "mucha cultura cerca", "idx_ocio": "mucho ambiente", "idx_tranquilidad": "tranquilo"}
+SOL = ZONAS_TRABAJO["Sol / Centro"]
+MIN_ANUNCIOS = 10
+TIPOS_TURISTA = [
+    "🗿 Monumentos y lugares de interés", "🏛️ Museos", "🎭 Cines y teatros", "🍽️ Restaurantes",
+    "🍺 Bares y cafeterías", "🌞 Terrazas", "🌳 Parques", "🚇 Metro, Cercanías y Metro Ligero",
+    "🛒 Supermercados y mercados",
+]
+FRANJAS_NOCHE = [
+    (100, "Menos de 100 €", "#1a9850"), (150, "100–150 €", "#91cf60"), (200, "150–200 €", "#fee08b"),
+    (275, "200–275 €", "#fc8d59"), (100_000, "Más de 275 €", "#d73027"),
+]
+FRANJAS_NEGOCIO = [
+    (1.5, "Menos de 1,5 veces", "#91cf60"), (2, "1,5–2 veces", "#fee08b"),
+    (3, "2–3 veces", "#fc8d59"), (1000, "Más de 3 veces", "#d73027"),
+]
+NOTA_VAC = ("*Precios de anuncios activos de pisos enteros en Airbnb (Inside Airbnb, 17/09/2026, CC BY 4.0). "
+            "Son orientativos: el precio cambia según la temporada y los días.*")
+_MIN_SOL = {}
+
+
+def minutos_a_sol(modo="transporte"):
+    if modo not in _MIN_SOL:
+        _MIN_SOL[modo] = minutos_hasta(*SOL, modo=modo)
+    return _MIN_SOL[modo]
+
+
+def cambiar_modo(modo):
+    return gr.Column(visible=modo == MODO_LARGA), gr.Column(visible=modo == MODO_VAC)
+
+
+def donde_alojarte(grupo, presupuesto, plan):
+    col, col_plan = GRUPOS_VAC[grupo], PLANES_VAC[plan]
+    d = B_WGS84.copy()
+    d["precio"] = d[col].where(d["n_anuncios"] >= MIN_ANUNCIOS)
+    d["min_sol"] = d["cod_barrio"].map(minutos_a_sol())
+    d["color"] = d["precio"].apply(lambda x: color_por_franja(x, FRANJAS_NOCHE, 100_000))
+    d["precio_txt"] = d["precio"].map(lambda x: "pocos anuncios" if pd.isna(x) else f"{x:.0f} €/noche")
+    d["sol_txt"] = d["min_sol"].map(texto_minutos)
+    mapa = mapa_coloreado(d, ["barrio", "precio_txt", "sol_txt"], ["Barrio", "Precio típico", "Hasta Sol (transporte)"],
+                          coords=None)
+
+    c = d[d["precio"] <= presupuesto].dropna(subset=["precio"]).copy()
+    if c.empty:
+        return leyenda(FRANJAS_NOCHE, "Pocos anuncios") + mapa, pd.DataFrame(), (
+            f"Con **{presupuesto} €/noche** no hay barrios con precio típico por debajo para {grupo.split(' ', 1)[1]}. "
+            "Prueba a subir el presupuesto.")
+    holgura = ((presupuesto - c["precio"]) / presupuesto).clip(0, 0.5) / 0.5
+    centro = (1 - (c["min_sol"].fillna(90) - 5) / 40).clip(0, 1)
+    c["puntuacion"] = (100 * (0.35 * holgura + 0.35 * centro + 0.30 * c[col_plan])).round(1)
+
+    def motivos(f):
+        m = []
+        if f["min_sol"] <= 20:
+            m.append("cerca del centro")
+        if f["precio"] <= presupuesto * 0.75:
+            m.append("buen precio")
+        if f[col_plan] >= 0.7:
+            m.append(MOTIVO_PLAN[col_plan])
+        return ", ".join(m) or "equilibrado"
+
+    c = c.sort_values("puntuacion", ascending=False).head(10)
+    tabla = pd.DataFrame({
+        "Barrio": c["barrio"].map(nombre_visible),
+        "Distrito": c["distrito"],
+        "€/noche típico": c["precio"].round(0).astype(int),
+        "Hasta Sol": c["min_sol"].map(texto_minutos),
+        "Anuncios activos": c["n_anuncios"].astype(int),
+        "Por qué": c.apply(motivos, axis=1),
+        "Puntuación": c["puntuacion"],
+    })
+    cerca = d[(d["min_sol"] <= 20)].dropna(subset=["precio"])
+    texto = f"### 🧳 Para {grupo.split(' ', 1)[1]}, con hasta {presupuesto} €/noche\n"
+    texto += f"**{len(d[d['precio'] <= presupuesto])} barrios** tienen un precio típico dentro de tu presupuesto."
+    if not cerca.empty:
+        b = cerca.loc[cerca["precio"].idxmin()]
+        texto += (f"\n\n💡 El más barato a menos de 20 min de Sol es **{nombre_visible(b['barrio'])}**: "
+                  f"{b['precio']:.0f} €/noche y {b['min_sol']:.0f} min.")
+    texto += "\n\n*Mira cualquiera en la pestaña 🏘️ Ficha vacacional.*\n\n" + NOTA_VAC
+    return leyenda(FRANJAS_NOCHE, "Pocos anuncios") + mapa, tabla, texto
+
+
+def ficha_vacacional(nombre, grupo):
+    fila = fila_barrio(nombre)
+    cod = fila["cod_barrio"]
+    col = GRUPOS_VAC[grupo]
+    partes = [f"## {nombre}\n*{fila['distrito']}*"]
+    if pd.isna(fila["n_anuncios"]) or fila["n_anuncios"] < MIN_ANUNCIOS:
+        partes.append(f"Hay **muy pocos pisos turísticos activos** en este barrio "
+                      f"({0 if pd.isna(fila['n_anuncios']) else int(fila['n_anuncios'])}): no damos un precio típico.")
+    else:
+        precio = fila[col]
+        texto = "#### 💶 Precio por noche\n"
+        texto += (f"**{precio:.0f} €/noche** típico para {grupo.split(' ', 1)[1]}" if pd.notna(precio)
+                  else f"Pocos anuncios para {grupo.split(' ', 1)[1]}")
+        texto += (f"\n- Todos los pisos: lo habitual, entre **{fila['noche_p25']:.0f} y {fila['noche_p75']:.0f} €** "
+                  f"(mediana {fila['noche_mediana']:.0f} €)\n"
+                  f"- **{fila['n_anuncios']:.0f}** pisos turísticos activos · ocupados unas "
+                  f"**{fila['ocupacion_noches']:.0f} noches al año**")
+        partes.append(texto)
+        partes.append(
+            "#### 🏨 Alquiler turístico en el barrio\n"
+            f"- Pisos con licencia (censo): **{0 if pd.isna(fila['n_vut']) else fila['n_vut']:.0f}**\n"
+            f"- Anuncios que no indican número de registro: **{fila['pct_sin_registro']:.0%}**\n"
+            f"- Un piso turístico ingresa ~**{fila['ingreso_mes']:,.0f} €/mes** en bruto, **{fila['veces_larga_estancia']:.1f} veces** "
+            f"lo de un alquiler normal de 60 m² ({fila['alquiler_60m2']:,.0f} €)".replace(",", ".")
+        )
+    partes.append(bloque_trabajo(cod, SOL, "la Puerta del Sol"))
+    partes.append(bloque_cerca(cod, TIPOS_TURISTA))
+    partes.append(NOTA_VAC)
+    return "\n\n".join(p for p in partes if p), mapa_ficha([nombre], None)
+
+
+def _cerca_de(lat, lon, radio, personas):
+    a = ANUNCIOS_VAC
+    lo, hi = personas
+    dx = (a["lon"] - lon) * 111_320 * math.cos(math.radians(lat))
+    dy = (a["lat"] - lat) * 110_540
+    dist = (dx ** 2 + dy ** 2) ** 0.5
+    return a[(dist <= radio) & a["personas"].between(lo, hi)].assign(dist_m=dist)
+
+
+def precio_direccion(direccion_vac, grupo, radio):
+    if not direccion_vac or not direccion_vac.strip():
+        return "", "Escribe una dirección o un sitio (por ejemplo, «Museo del Prado»)."
+    r = geocodificar(direccion_vac)
+    if r is None:
+        return "", f"⚠️ No hemos encontrado «{direccion_vac}»."
+    lat, lon, encontrada = r
+    if not dentro_de_madrid(lat, lon):
+        return "", f"⚠️ «{encontrada}» está fuera del municipio de Madrid."
+    col = GRUPOS_VAC[grupo]
+    d = _cerca_de(lat, lon, radio, PERSONAS_GRUPO[col])
+
+    m = mapa_base()
+    folium.Circle((lat, lon), radius=radio, color="#7c3aed", weight=2, fill=True, fill_opacity=0.05).add_to(m)
+    for _, p in d.iterrows():
+        folium.CircleMarker([p["lat"], p["lon"]], radius=5, color="white", weight=1, fill=True,
+                            fill_color=color_por_franja(p["precio"], FRANJAS_NOCHE, 100_000), fill_opacity=0.9,
+                            tooltip=f"{p['precio']:.0f} €/noche · {p['personas']:.0f} personas").add_to(m)
+    folium.Marker((lat, lon), tooltip=encontrada, icon=folium.Icon(color="purple", icon="star", prefix="fa")).add_to(m)
+    dlat = radio / 111_000 * 1.2
+    dlon = dlat / max(0.1, math.cos(math.radians(lat)))
+    mapa = leyenda(FRANJAS_NOCHE, "—") + a_iframe(m, [[lat - dlat, lon - dlon], [lat + dlat, lon + dlon]])
+
+    texto = f"📍 *{encontrada}*\n\n"
+    if len(d) < 5:
+        texto += (f"Solo hay **{len(d)}** pisos turísticos activos para {grupo.split(' ', 1)[1]} a menos de {radio} m: "
+                  "pocos para dar un precio fiable. Prueba con más distancia.")
+    else:
+        texto += (f"### 💶 Unos {d['precio'].median():.0f} €/noche\n"
+                  f"Precio típico de **{len(d)} pisos** para {grupo.split(' ', 1)[1]} a menos de {radio} m. "
+                  f"Lo habitual, entre **{d['precio'].quantile(0.25):.0f} y {d['precio'].quantile(0.75):.0f} €**.")
+        fila = barrio_de(lat, lon)
+        if fila is not None and pd.notna(fila[col]):
+            dif = d["precio"].median() / fila[col] - 1
+            texto += (f"\n\nEn el conjunto de **{nombre_visible(fila['barrio'])}** el típico es {fila[col]:.0f} €/noche "
+                      f"({dif:+.0%} aquí).")
+    mn = minutos_a_sol()
+    fila = barrio_de(lat, lon)
+    if fila is not None:
+        texto += f"\n\n🚇 Hasta Sol en transporte público: **{texto_minutos(mn.get(fila['cod_barrio']))}** (desde el barrio)."
+    return mapa, texto + "\n\n" + NOTA_VAC
+
+
+def negocio_turistico():
+    d = B_WGS84.copy()
+    fiable = (d["n_anuncios"] >= 20) & (d["n_viviendas"] >= MIN_VIVIENDAS)
+    d["veces"] = d["veces_larga_estancia"].where(fiable)
+    d["color"] = d["veces"].apply(lambda x: color_por_franja(x, FRANJAS_NEGOCIO, 1000))
+    d["veces_txt"] = d["veces"].map(lambda x: "pocos datos" if pd.isna(x) else f"{x:.1f} veces")
+    d["ingreso_txt"] = d["ingreso_mes"].map(lambda x: "—" if pd.isna(x) else f"{x:,.0f} €/mes".replace(",", "."))
+    d["alquiler_txt"] = d["alquiler_60m2"].map(lambda x: "—" if pd.isna(x) else f"{x:,.0f} €/mes".replace(",", "."))
+    mapa = mapa_coloreado(d, ["barrio", "veces_txt", "ingreso_txt", "alquiler_txt"],
+                          ["Barrio", "Turístico ÷ alquiler normal", "Turístico (bruto)", "Alquiler 60 m²"])
+    f = B[(B["n_anuncios"] >= 20) & (B["n_viviendas"] >= MIN_VIVIENDAS)]
+    top = f.nlargest(5, "veces_larga_estancia")
+    total_anuncios = int(ANUNCIOS_VAC.shape[0])
+    texto = (
+        f"### 💸 ¿Por qué hay tantos pisos turísticos?\n"
+        f"En la mitad de los barrios, un piso turístico ingresa al menos **{f['veces_larga_estancia'].median():.1f} veces** "
+        "lo que un alquiler normal de 60 m² (en bruto, antes de limpieza, gestión, impuestos y noches vacías).\n\n"
+        "**Donde más compensa:** " + ", ".join(
+            f"{nombre_visible(r['barrio'])} ({r['veces_larga_estancia']:.1f}×)" for _, r in top.iterrows()) + ".\n\n"
+        f"🏨 **{total_anuncios:,} pisos turísticos activos** en Airbnb frente a **{B['n_vut'].sum():,.0f} con licencia** "
+        f"en el censo del Ayuntamiento: **{total_anuncios / B['n_vut'].sum():.1f} anuncios por cada licencia**. "
+        "Alrededor de un 30 % de los anuncios no indica número de registro (no significa necesariamente que sean "
+        "ilegales: puede ser un trámite en curso o un dato sin rellenar).\n\n".replace(",", ".")
+        + "*Ingresos estimados por Inside Airbnb a partir de reseñas y precios: son una aproximación.*"
+    )
+    return leyenda(FRANJAS_NEGOCIO, "Pocos datos") + mapa, texto
+
+
+# =====================================================================================
 # ℹ️ CÓMO FUNCIONA
 # =====================================================================================
 COMO_FUNCIONA = f"""
@@ -1089,6 +1355,12 @@ transporte público un martes a las 8:30 (con transbordos y esperas reales), bic
 - **Verde:** % de superficie de parque y distancia hasta el borde del parque más cercano (y de uno de más de 10 ha).
 - **Tráfico:** distancia a autopistas y avenidas principales, y % del barrio a menos de 100 m de una. Es una
   aproximación del ruido, no una medición.
+
+### 🧳 Alquiler vacacional
+- **Anuncios de Airbnb** de Inside Airbnb (17/09/2026, CC BY 4.0): solo pisos enteros, estancias de menos de 30 noches,
+  activos (con reseñas en el último año) y con precio entre 15 y 2.000 €/noche. Quedan unos 9.200.
+- Precio típico = mediana por barrio y número de personas (solo con al menos 5 anuncios; 10 para recomendar).
+- El precio es el del anuncio el día de la descarga: cambia según la temporada.
 
 ### 🎯 Recomendador
 Cada barrio tiene índices de 0 a 1 (por percentiles) de transporte, ocio, cultura, salud, familia, deporte, tranquilidad y comercio.
@@ -1127,141 +1399,198 @@ ESTILO = {"theme": TEMA, "css": CSS}
 with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)) as demo:
     gr.HTML(PORTADA)
 
-    # ------------------------------------------------------------------ 👤 Tus datos
-    with gr.Column(elem_classes="tarjeta", elem_id="tus-datos"):
-        gr.HTML('<div class="titulo-seccion">👤 Tus datos · ¿para quién buscas?</div>')
-        para_quien = gr.Radio(list(PARA_QUIEN), value="🙋  Para mí", show_label=False, elem_id="para-quien")
-        with gr.Row():
-            habitaciones = gr.Radio(["Estudio", "1"], value="1", label="Habitaciones")
-            m2 = gr.Slider(25, 150, value=50, step=5, label="Metros cuadrados del piso")
-            presupuesto = gr.Slider(300, 3000, value=1000, step=25, label="Presupuesto para el piso (€/mes)")
-        with gr.Row():
-            trabajo = gr.Dropdown(list(ZONAS_TRABAJO), value="Nuevos Ministerios / AZCA",
-                                  label="¿Dónde trabajas o estudias?")
-            direccion = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
-            sueldo = gr.Number(value=1600, label="Sueldo neto mensual (€) · opcional")
-        usar_2026 = gr.Checkbox(value=False, label=TEXTO_2026)
+    # ------------------------------------------------------------------ ¿Qué buscas?
+    gr.HTML('<div class="titulo-seccion" style="margin-top:22px">¿Qué buscas?</div>')
+    modo_app = gr.Radio([MODO_LARGA, MODO_VAC], value=MODO_LARGA, show_label=False, elem_id="que-buscas")
 
-    with gr.Tabs(elem_id="pestanas"):
-        # ------------------------------------------------------------------ 🔍 Encuentra tu barrio
-        with gr.Tab("🔍 Encuentra tu barrio") as tab_encontrar:
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=1, elem_classes="tarjeta"):
-                    gr.Markdown("### ❤️ Lo que te importa")
-                    perfil = gr.Dropdown(list(PERFILES), value="joven", label="Perfil")
-                    with gr.Accordion("Ajustar a mano (0 = nada, 3 = mucho)", open=False):
-                        sliders = [
-                            gr.Slider(0, 3, value=PERFILES["joven"].get(k, 0), step=1,
-                                      label=ETIQUETAS[k].capitalize())
-                            for k in INDICES
-                        ]
-                    max_minutos = gr.Slider(15, 90, value=45, step=5, label="Tiempo máximo hasta el trabajo (min)")
-                    with gr.Accordion("⏳ ¿Cuánto vale tu tiempo?", open=False):
-                        valor_hora = gr.Slider(0, 30, value=10, step=1, label="Valor de una hora de transporte (€)")
-                    boton = gr.Button("🔍 Buscar mi barrio", variant="primary", elem_classes="boton-principal")
-                with gr.Column(scale=2):
-                    vista = gr.Radio([VISTA_RECOMENDADOS, VISTA_TIEMPOS], value=VISTA_RECOMENDADOS, show_label=False)
-                    modo = gr.Radio(list(MODOS), value="🚇 Transporte público", label="¿Cómo te mueves?", visible=False)
-                    mapa = gr.HTML()
-                    resumen = gr.Markdown(elem_classes="resumen")
-            tabla = gr.Dataframe(interactive=False, datatype="markdown")
-
-        # ------------------------------------------------------------------ 🏘️ Ficha de barrio
-        with gr.Tab("🏘️ Ficha de barrio") as tab_ficha:
-            with gr.Row(elem_classes="tarjeta"):
-                barrio_ficha = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Universidad (Malasaña)", label="Barrio", scale=2)
-                otro_ficha = gr.Dropdown([NINGUNO] + list(NOMBRE_A_BARRIO), value=NINGUNO,
-                                         label="Comparar con… (opcional)", scale=2)
-                boton_ficha = gr.Button("Ver ficha", variant="primary", elem_classes="boton-principal", scale=1)
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=1):
-                    ficha_a = gr.Markdown(elem_classes="resumen")
-                ficha_b = gr.Markdown(elem_classes="resumen", visible=False)
-                with gr.Column(scale=1):
-                    mapa_f = gr.HTML()
+    # ================================================================== 🏠 VIVIR (larga estancia)
+    with gr.Column(visible=True) as col_larga:
+        # ------------------------------------------------------------------ 👤 Tus datos
+        with gr.Column(elem_classes="tarjeta", elem_id="tus-datos"):
+            gr.HTML('<div class="titulo-seccion">👤 Tus datos · ¿para quién buscas?</div>')
+            para_quien = gr.Radio(list(PARA_QUIEN), value="🙋  Para mí", show_label=False, elem_id="para-quien")
             with gr.Row():
-                radar_f = gr.Plot()
-                evolucion_f = gr.Plot()
+                habitaciones = gr.Radio(["Estudio", "1"], value="1", label="Habitaciones")
+                m2 = gr.Slider(25, 150, value=50, step=5, label="Metros cuadrados del piso")
+                presupuesto = gr.Slider(300, 3000, value=1000, step=25, label="Presupuesto para el piso (€/mes)")
+            with gr.Row():
+                trabajo = gr.Dropdown(list(ZONAS_TRABAJO), value="Nuevos Ministerios / AZCA",
+                                      label="¿Dónde trabajas o estudias?")
+                direccion = gr.Textbox(label=TEXTO_DIRECCION, placeholder=EJEMPLO_DIRECCION)
+                sueldo = gr.Number(value=1600, label="Sueldo neto mensual (€) · opcional")
+            usar_2026 = gr.Checkbox(value=False, label=TEXTO_2026)
 
-        # ------------------------------------------------------------------ 🏡 Un piso concreto
-        with gr.Tab("🏡 Un piso concreto") as tab_piso:
-            with gr.Column(elem_classes="tarjeta"):
-                gr.Markdown("### ¿Has visto un piso? Comprueba si el precio es normal y qué tiene alrededor",
-                            elem_classes="intro")
+        with gr.Tabs(elem_id="pestanas"):
+            # ------------------------------------------------------------------ 🔍 Encuentra tu barrio
+            with gr.Tab("🔍 Encuentra tu barrio") as tab_encontrar:
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1, elem_classes="tarjeta"):
+                        gr.Markdown("### ❤️ Lo que te importa")
+                        perfil = gr.Dropdown(list(PERFILES), value="joven", label="Perfil")
+                        with gr.Accordion("Ajustar a mano (0 = nada, 3 = mucho)", open=False):
+                            sliders = [
+                                gr.Slider(0, 3, value=PERFILES["joven"].get(k, 0), step=1,
+                                          label=ETIQUETAS[k].capitalize())
+                                for k in INDICES
+                            ]
+                        max_minutos = gr.Slider(15, 90, value=45, step=5, label="Tiempo máximo hasta el trabajo (min)")
+                        with gr.Accordion("⏳ ¿Cuánto vale tu tiempo?", open=False):
+                            valor_hora = gr.Slider(0, 30, value=10, step=1, label="Valor de una hora de transporte (€)")
+                        boton = gr.Button("🔍 Buscar mi barrio", variant="primary", elem_classes="boton-principal")
+                    with gr.Column(scale=2):
+                        vista = gr.Radio([VISTA_RECOMENDADOS, VISTA_TIEMPOS], value=VISTA_RECOMENDADOS, show_label=False)
+                        modo = gr.Radio(list(MODOS), value="🚇 Transporte público", label="¿Cómo te mueves?", visible=False)
+                        mapa = gr.HTML()
+                        resumen = gr.Markdown(elem_classes="resumen")
+                tabla = gr.Dataframe(interactive=False, datatype="markdown")
+
+            # ------------------------------------------------------------------ 🏘️ Ficha de barrio
+            with gr.Tab("🏘️ Ficha de barrio") as tab_ficha:
+                with gr.Row(elem_classes="tarjeta"):
+                    barrio_ficha = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Universidad (Malasaña)", label="Barrio", scale=2)
+                    otro_ficha = gr.Dropdown([NINGUNO] + list(NOMBRE_A_BARRIO), value=NINGUNO,
+                                             label="Comparar con… (opcional)", scale=2)
+                    boton_ficha = gr.Button("Ver ficha", variant="primary", elem_classes="boton-principal", scale=1)
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1):
+                        ficha_a = gr.Markdown(elem_classes="resumen")
+                    ficha_b = gr.Markdown(elem_classes="resumen", visible=False)
+                    with gr.Column(scale=1):
+                        mapa_f = gr.HTML()
                 with gr.Row():
-                    direccion_piso = gr.Textbox(label="Dirección del piso", value="Calle de Fuencarral 100",
-                                                placeholder="Ej.: Calle de Bravo Murillo 150", scale=3)
-                    precio_piso = gr.Number(value=1200, label="Precio del anuncio (€/mes) · opcional", scale=1)
-                    m2_piso = gr.Number(value=60, label="Metros cuadrados", scale=1)
-                with gr.Row():
-                    radio_piso = gr.Slider(300, 2000, value=1000, step=100, label="¿Hasta qué distancia? (metros)")
-                with gr.Accordion("¿Qué te interesa tener cerca?", open=False):
-                    tipos_piso = gr.CheckboxGroup(list(TIPOS_LUGAR), value=TIPOS_POR_DEFECTO, show_label=False)
-                boton_piso = gr.Button("🔎 Analizar el piso", variant="primary", elem_classes="boton-principal")
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=1):
-                    texto_piso = gr.Markdown(elem_classes="resumen")
-                    resumen_piso = gr.Markdown(elem_classes="resumen")
-                with gr.Column(scale=2):
-                    mapa_piso = gr.HTML()
-            tabla_piso = gr.Dataframe(interactive=False, datatype="markdown")
+                    radar_f = gr.Plot()
+                    evolucion_f = gr.Plot()
 
-        # ------------------------------------------------------------------ 📊 Madrid en datos
-        with gr.Tab("📊 Madrid en datos") as tab_datos:
-            with gr.Tabs():
-                with gr.Tab("🤖 ¿Caro o barato para lo que ofrece?") as tab_modelo:
-                    gr.Markdown(
-                        "Un modelo de machine learning (LightGBM) calcula cuánto **debería** costar cada barrio "
-                        "según su transporte, servicios y ocio, y lo compara con lo que se paga de verdad. "
-                        "Validado prediciendo cada distrito sin haberlo visto: error medio del 9,8 %.",
-                        elem_classes="intro",
-                    )
-                    mapa_modelo_html = gr.HTML()
+            # ------------------------------------------------------------------ 🏡 Un piso concreto
+            with gr.Tab("🏡 Un piso concreto") as tab_piso:
+                with gr.Column(elem_classes="tarjeta"):
+                    gr.Markdown("### ¿Has visto un piso? Comprueba si el precio es normal y qué tiene alrededor",
+                                elem_classes="intro")
                     with gr.Row():
-                        with gr.Column():
-                            gr.Markdown("### 🟢 Más baratos de lo que deberían")
-                            baratos_modelo = gr.Dataframe(interactive=False)
-                        with gr.Column():
-                            gr.Markdown("### 🔴 Más caros de lo que deberían")
-                            caros_modelo = gr.Dataframe(interactive=False)
-
-                with gr.Tab("🧩 Tipos de barrio") as tab_tipos:
-                    with gr.Row(equal_height=False):
-                        with gr.Column(scale=1):
-                            texto_tipos = gr.Markdown(elem_classes="resumen")
-                        with gr.Column(scale=2):
-                            mapa_tipos_html = gr.HTML()
-
-                with gr.Tab("🌿 Calidad de vida") as tab_calidad:
-                    capa_calidad = gr.Radio(list(CAPAS_CALIDAD), value="🌿 Calidad de vida (todo)", show_label=False)
-                    with gr.Row(equal_height=False):
-                        with gr.Column(scale=1):
-                            texto_calidad = gr.Markdown(elem_classes="resumen")
-                        with gr.Column(scale=2):
-                            mapa_calidad_html = gr.HTML()
-
-                with gr.Tab("💰 ¿Dónde me lo puedo permitir?") as tab_aseq:
-                    gr.Markdown("Usa tu sueldo, los metros y para quién buscas de *Tus datos*.", elem_classes="intro")
+                        direccion_piso = gr.Textbox(label="Dirección del piso", value="Calle de Fuencarral 100",
+                                                    placeholder="Ej.: Calle de Bravo Murillo 150", scale=3)
+                        precio_piso = gr.Number(value=1200, label="Precio del anuncio (€/mes) · opcional", scale=1)
+                        m2_piso = gr.Number(value=60, label="Metros cuadrados", scale=1)
                     with gr.Row():
-                        porcentaje = gr.Slider(20, 50, value=30, step=1, label="% máximo del sueldo para el alquiler", scale=3)
-                        boton_aseq = gr.Button("Calcular", variant="primary", elem_classes="boton-principal", scale=1)
-                    resumen_aseq = gr.Markdown(elem_classes="resumen")
-                    mapa_aseq = gr.HTML()
+                        radio_piso = gr.Slider(300, 2000, value=1000, step=100, label="¿Hasta qué distancia? (metros)")
+                    with gr.Accordion("¿Qué te interesa tener cerca?", open=False):
+                        tipos_piso = gr.CheckboxGroup(list(TIPOS_LUGAR), value=TIPOS_POR_DEFECTO, show_label=False)
+                    boton_piso = gr.Button("🔎 Analizar el piso", variant="primary", elem_classes="boton-principal")
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1):
+                        texto_piso = gr.Markdown(elem_classes="resumen")
+                        resumen_piso = gr.Markdown(elem_classes="resumen")
+                    with gr.Column(scale=2):
+                        mapa_piso = gr.HTML()
+                tabla_piso = gr.Dataframe(interactive=False, datatype="markdown")
 
-                with gr.Tab("📈 Evolución del alquiler") as tab_evo:
-                    barrios_evo = gr.Dropdown(
-                        list(NOMBRE_A_BARRIO),
-                        value=["Universidad (Malasaña)", "Embajadores (Lavapiés)", "Vista Alegre"],
-                        multiselect=True, max_choices=5, label="Barrios a comparar (hasta 5)",
-                    )
-                    grafico_evo = gr.Plot()
-                    resumen_evo = gr.Markdown(elem_classes="resumen")
-                    gr.Markdown(f"### 🔥 Los 10 barrios donde más ha subido el alquiler ({ANO_BASE}–{ANO_ULTIMO})")
-                    ranking_evo = gr.Dataframe(interactive=False)
+            # ------------------------------------------------------------------ 📊 Madrid en datos
+            with gr.Tab("📊 Madrid en datos") as tab_datos:
+                with gr.Tabs():
+                    with gr.Tab("🤖 ¿Caro o barato para lo que ofrece?") as tab_modelo:
+                        gr.Markdown(
+                            "Un modelo de machine learning (LightGBM) calcula cuánto **debería** costar cada barrio "
+                            "según su transporte, servicios y ocio, y lo compara con lo que se paga de verdad. "
+                            "Validado prediciendo cada distrito sin haberlo visto: error medio del 9,8 %.",
+                            elem_classes="intro",
+                        )
+                        mapa_modelo_html = gr.HTML()
+                        with gr.Row():
+                            with gr.Column():
+                                gr.Markdown("### 🟢 Más baratos de lo que deberían")
+                                baratos_modelo = gr.Dataframe(interactive=False)
+                            with gr.Column():
+                                gr.Markdown("### 🔴 Más caros de lo que deberían")
+                                caros_modelo = gr.Dataframe(interactive=False)
 
-        # ------------------------------------------------------------------ ℹ️ Cómo funciona
-        with gr.Tab("ℹ️ Cómo funciona"):
-            gr.Markdown(COMO_FUNCIONA)
+                    with gr.Tab("🧩 Tipos de barrio") as tab_tipos:
+                        with gr.Row(equal_height=False):
+                            with gr.Column(scale=1):
+                                texto_tipos = gr.Markdown(elem_classes="resumen")
+                            with gr.Column(scale=2):
+                                mapa_tipos_html = gr.HTML()
+
+                    with gr.Tab("🌿 Calidad de vida") as tab_calidad:
+                        capa_calidad = gr.Radio(list(CAPAS_CALIDAD), value="🌿 Calidad de vida (todo)", show_label=False)
+                        with gr.Row(equal_height=False):
+                            with gr.Column(scale=1):
+                                texto_calidad = gr.Markdown(elem_classes="resumen")
+                            with gr.Column(scale=2):
+                                mapa_calidad_html = gr.HTML()
+
+                    with gr.Tab("🏨 Pisos turísticos") as tab_turismo:
+                        gr.Markdown("Pisos turísticos por cada 100 pisos de alquiler residencial.", elem_classes="intro")
+                        with gr.Row(equal_height=False):
+                            with gr.Column(scale=1):
+                                texto_turismo = gr.Markdown(elem_classes="resumen")
+                            with gr.Column(scale=2):
+                                mapa_turismo_html = gr.HTML()
+
+                    with gr.Tab("💰 ¿Dónde me lo puedo permitir?") as tab_aseq:
+                        gr.Markdown("Usa tu sueldo, los metros y para quién buscas de *Tus datos*.", elem_classes="intro")
+                        with gr.Row():
+                            porcentaje = gr.Slider(20, 50, value=30, step=1, label="% máximo del sueldo para el alquiler", scale=3)
+                            boton_aseq = gr.Button("Calcular", variant="primary", elem_classes="boton-principal", scale=1)
+                        resumen_aseq = gr.Markdown(elem_classes="resumen")
+                        mapa_aseq = gr.HTML()
+
+                    with gr.Tab("📈 Evolución del alquiler") as tab_evo:
+                        barrios_evo = gr.Dropdown(
+                            list(NOMBRE_A_BARRIO),
+                            value=["Universidad (Malasaña)", "Embajadores (Lavapiés)", "Vista Alegre"],
+                            multiselect=True, max_choices=5, label="Barrios a comparar (hasta 5)",
+                        )
+                        grafico_evo = gr.Plot()
+                        resumen_evo = gr.Markdown(elem_classes="resumen")
+                        gr.Markdown(f"### 🔥 Los 10 barrios donde más ha subido el alquiler ({ANO_BASE}–{ANO_ULTIMO})")
+                        ranking_evo = gr.Dataframe(interactive=False)
+
+            # ------------------------------------------------------------------ ℹ️ Cómo funciona
+            with gr.Tab("ℹ️ Cómo funciona"):
+                gr.Markdown(COMO_FUNCIONA)
+
+
+    # ================================================================== 🧳 UNOS DÍAS (vacacional)
+    with gr.Column(visible=False) as col_vac:
+        with gr.Column(elem_classes="tarjeta", elem_id="tus-datos-vac"):
+            gr.HTML('<div class="titulo-seccion">🧳 Tu viaje</div>')
+            with gr.Row():
+                grupo_vac = gr.Radio(list(GRUPOS_VAC), value="👤 1-2 personas", label="¿Cuántos sois?")
+                presupuesto_vac = gr.Slider(50, 500, value=180, step=10, label="Presupuesto por noche (€)")
+                plan_vac = gr.Radio(list(PLANES_VAC), value="🏛️ Turismo y cultura", label="¿Qué plan?")
+        with gr.Tabs():
+            with gr.Tab("🗺️ Dónde alojarte") as tab_vac_donde:
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1):
+                        resumen_vac = gr.Markdown(elem_classes="resumen")
+                    with gr.Column(scale=2):
+                        mapa_vac = gr.HTML()
+                tabla_vac = gr.Dataframe(interactive=False)
+            with gr.Tab("🏘️ Ficha vacacional") as tab_vac_ficha:
+                with gr.Row(elem_classes="tarjeta"):
+                    barrio_vac = gr.Dropdown(list(NOMBRE_A_BARRIO), value="Cortes (Huertas)", label="Barrio")
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1):
+                        ficha_vac_md = gr.Markdown(elem_classes="resumen")
+                    with gr.Column(scale=1):
+                        mapa_ficha_vac = gr.HTML()
+            with gr.Tab("📍 Precio cerca de un sitio") as tab_vac_sitio:
+                with gr.Row(elem_classes="tarjeta"):
+                    direccion_vac = gr.Textbox(value="Museo del Prado", label="Dirección o sitio que quieres tener cerca",
+                                               placeholder="Ej.: Plaza Mayor, Estadio Santiago Bernabéu…", scale=3)
+                    radio_vac = gr.Slider(200, 1500, value=600, step=100, label="Distancia (m)", scale=1)
+                    boton_vac = gr.Button("🔎 Ver precios", variant="primary", elem_classes="boton-principal", scale=1)
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1):
+                        texto_sitio_vac = gr.Markdown(elem_classes="resumen")
+                    with gr.Column(scale=2):
+                        mapa_sitio_vac = gr.HTML()
+            with gr.Tab("💸 El negocio turístico") as tab_vac_negocio:
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=1):
+                        texto_negocio = gr.Markdown(elem_classes="resumen")
+                    with gr.Column(scale=2):
+                        mapa_negocio = gr.HTML()
 
     gr.Markdown(
         "*Datos abiertos: SERPAVI (Ministerio de Vivienda), Ayuntamiento de Madrid, CRTM, EMT y © OpenStreetMap. "
@@ -1301,6 +1630,7 @@ with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)
     tab_datos.select(mapa_modelo, None, salidas_modelo)
     tab_modelo.select(mapa_modelo, None, salidas_modelo)
     tab_tipos.select(mapa_tipos, None, [mapa_tipos_html, texto_tipos])
+    tab_turismo.select(mapa_turismo, None, [mapa_turismo_html, texto_turismo])
     for disparador in [tab_calidad.select, capa_calidad.change]:
         disparador(mapa_calidad, capa_calidad, [mapa_calidad_html, texto_calidad])
     entradas_aseq = [sueldo, porcentaje, para_quien, habitaciones, m2, usar_2026]
@@ -1308,6 +1638,18 @@ with gr.Blocks(title="¿Dónde vivir en Madrid?", **({} if GRADIO_6 else ESTILO)
         disparador(calcular_asequibilidad, entradas_aseq, [mapa_aseq, resumen_aseq])
     for disparador in [tab_evo.select, barrios_evo.change]:
         disparador(ver_evolucion, barrios_evo, [grafico_evo, resumen_evo, ranking_evo])
+
+    # 🧳 Modo vacacional
+    modo_app.change(cambiar_modo, modo_app, [col_larga, col_vac])
+    entradas_donde = [grupo_vac, presupuesto_vac, plan_vac]
+    salidas_donde = [mapa_vac, tabla_vac, resumen_vac]
+    for disparador in [modo_app.change, tab_vac_donde.select, grupo_vac.change, presupuesto_vac.release, plan_vac.change]:
+        disparador(donde_alojarte, entradas_donde, salidas_donde)
+    for disparador in [tab_vac_ficha.select, barrio_vac.change, grupo_vac.change]:
+        disparador(ficha_vacacional, [barrio_vac, grupo_vac], [ficha_vac_md, mapa_ficha_vac])
+    for disparador in [tab_vac_sitio.select, boton_vac.click, direccion_vac.submit]:
+        disparador(precio_direccion, [direccion_vac, grupo_vac, radio_vac], [mapa_sitio_vac, texto_sitio_vac])
+    tab_vac_negocio.select(negocio_turistico, None, [mapa_negocio, texto_negocio])
 
     # Al abrir la app solo se calcula la primera pestaña
     demo.load(encontrar, entradas_encontrar, salidas_encontrar)

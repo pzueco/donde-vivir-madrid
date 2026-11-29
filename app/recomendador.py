@@ -51,6 +51,29 @@ else:
     for _c in COLS_CALIDAD:
         B[_c] = 0.5 if _c.startswith("idx_") else None
 
+# Pisos turísticos con licencia por barrio (notebook 12, censo de locales del Ayuntamiento)
+_RUTA_TURISMO = CARPETA / "barrios_turismo.parquet"
+COLS_TURISMO = ["n_vut", "vut_km2", "vut_por_100_alquiler"]
+if _RUTA_TURISMO.exists():
+    B = B.merge(pd.read_parquet(_RUTA_TURISMO)[["cod_barrio"] + COLS_TURISMO], on="cod_barrio", how="left")
+else:
+    for _c in COLS_TURISMO:
+        B[_c] = None
+
+# Alquiler vacacional (notebook 13, Inside Airbnb · Madrid · 17/09/2026 · CC BY 4.0)
+_RUTA_VAC = CARPETA / "barrios_vacacional.parquet"
+COLS_VAC = ["n_anuncios", "pct_sin_registro", "noche_mediana", "noche_p25", "noche_p75", "noche_1_2",
+            "noche_3_4", "noche_5_mas", "ocupacion_noches", "ingreso_mes", "alquiler_60m2",
+            "veces_larga_estancia", "anuncios_por_licencia"]
+if _RUTA_VAC.exists():
+    B = B.merge(pd.read_parquet(_RUTA_VAC)[["cod_barrio"] + COLS_VAC], on="cod_barrio", how="left")
+else:
+    for _c in COLS_VAC:
+        B[_c] = None
+_RUTA_ANUNCIOS = CARPETA / "anuncios_vacacional.parquet"
+ANUNCIOS_VAC = (pd.read_parquet(_RUTA_ANUNCIOS) if _RUTA_ANUNCIOS.exists()
+                else pd.DataFrame(columns=["lat", "lon", "precio", "personas", "cod_barrio"]))
+
 # Parques con su forma completa (para medir la distancia hasta su borde, no hasta su centro)
 _RUTA_PARQUES = CARPETA / "parques.parquet"
 PARQUES = gpd.read_parquet(_RUTA_PARQUES).to_crs(25830) if _RUTA_PARQUES.exists() else None
@@ -300,6 +323,7 @@ def lugares_cerca(lat, lon, radio=1000, tipos=None):
     d["tipo"] = d["categoria"].map(TIPO_DE_CATEGORIA)
     if tipos:
         d = d[d["tipo"].isin(tipos)]
+    d["dist_m"] = pd.to_numeric(d["dist_m"], errors="coerce")   # por si alguna tabla llega vacía
     d = d.sort_values("dist_m")
     d["min_andando"] = (d["dist_m"] * FACTOR_RODEO / VELOCIDAD_A_PIE).round().clip(lower=1).astype(int)
     return d
